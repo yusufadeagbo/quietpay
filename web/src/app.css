@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #17233d;
+  --color-soft: #52607c;
+  --color-line: #cdd5e4;
+  --color-paper: #f3f5fa;
+  --color-tint: #27407f;
+  --color-tint-deep: #1c3064;
+  --color-ok: #17633f;
+  --color-bad: #a32a2a;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+/* The pattern printed inside pay envelopes so nobody can read through them. */
+.envelope {
+  background-color: var(--color-tint);
+  background-image:
+    repeating-linear-gradient(45deg, rgb(255 255 255 / 0.13) 0 2px, transparent 2px 7px),
+    repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.13) 0 2px, transparent 2px 7px);
+}
+
+@layer components {
+  .button {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md px-5 font-semibold;
+    @apply bg-tint text-white hover:bg-tint-deep disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .button-quiet {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md px-4 font-semibold;
+    @apply border-line hover:border-tint border bg-white disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .field {
+    @apply border-line w-full rounded-md border bg-white px-3 py-2.5;
+  }
+  .sheet {
+    @apply border-line rounded-lg border bg-white p-5 sm:p-7;
+  }
+  .label {
+    @apply mb-1.5 block font-semibold;
+  }
+}
+
+:focus-visible {
+  outline: 3px solid #e09a2b;
+  outline-offset: 2px;
+}
