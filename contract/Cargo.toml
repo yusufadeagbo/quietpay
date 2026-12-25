@@ -9,7 +9,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-soroban-sdk = "30.1.0"
+# hazmat-crypto gives access to the Poseidon permutation.
+soroban-sdk = { version = "30.1.0", features = ["hazmat-crypto"] }
 
 [dev-dependencies]
 soroban-sdk = { version = "30.1.0", features = ["testutils"] }

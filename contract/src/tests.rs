@@ -79,7 +79,6 @@ impl Setup {
                 &self.token.address,
                 &amount,
                 codes,
-                &self.root(),
                 &deadline,
                 &self.note(),
             )
@@ -251,19 +250,78 @@ fn proof_does_not_work_for_another_payout_or_nullifier() {
 #[test]
 fn proof_does_not_work_for_another_list() {
     let s = setup();
-    let id = s.client.create(
-        &s.sender,
-        &s.token.address,
-        &AMOUNT,
-        &s.codes(),
-        &BytesN::from_array(&s.env, &[7; 32]),
-        &(NOW + DAY),
-        &s.note(),
-    );
+    let id = s
+        .try_create(AMOUNT, &s.codes().slice(0..2), NOW + DAY)
+        .unwrap();
+    assert_ne!(s.client.payout(&id).root, s.root());
     assert_eq!(
         s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()),
         Err(Error::InvalidProof)
     );
+}
+
+/// A list that isn't real pay codes, but is in order.
+fn numbered_codes(env: &Env, count: u32) -> Vec<BytesN<32>> {
+    let mut codes = Vec::new(env);
+    for i in 1..=count {
+        let mut code = [0; 32];
+        code[28..].copy_from_slice(&i.to_be_bytes());
+        codes.push_back(BytesN::from_array(env, &code));
+    }
+    codes
+}
+
+#[test]
+fn the_contract_builds_the_same_tree_as_the_app() {
+    let s = setup();
+    assert_eq!(s.client.payout(&s.create()).root, s.root());
+    for (count, root) in ROOTS {
+        s.env.cost_estimate().budget().reset_unlimited();
+        let id = s
+            .try_create(1, &numbered_codes(&s.env, count), NOW + DAY)
+            .unwrap();
+        // The network allows 400 million per transaction. This leaves room for
+        // the overhead of running as Wasm, which isn't counted here.
+        assert!(s.env.cost_estimate().budget().cpu_instruction_cost() < 300_000_000);
+        assert_eq!(
+            s.client.payout(&id).root,
+            BytesN::from_array(&s.env, &root),
+            "{count} people"
+        );
+    }
+}
+
+#[test]
+fn codes_outside_the_field_are_rejected() {
+    let s = setup();
+    let with = |code: [u8; 32], first: bool| {
+        let mut codes = s.codes();
+        let code = BytesN::from_array(&s.env, &code);
+        if first {
+            codes.push_front(code);
+        } else {
+            codes.push_back(code);
+        }
+        s.try_create(1, &codes, NOW + DAY)
+    };
+    let mut largest = FIELD_SIZE;
+    largest[31] = 0;
+
+    assert_eq!(with([0; 32], true), Err(Error::InvalidCode));
+    assert_eq!(with(FIELD_SIZE, false), Err(Error::InvalidCode));
+    assert_eq!(with([0xff; 32], false), Err(Error::InvalidCode));
+    assert!(with(largest, false).is_ok());
+}
+
+#[test]
+fn money_cannot_be_claimed_into_the_contract_itself() {
+    let s = setup();
+    let id = s.create();
+    assert_eq!(
+        s.claim(id, CONTRACT, &FIRST_NULLIFIER, &s.first()),
+        Err(Error::BadRecipient)
+    );
+    assert_eq!(s.client.payout(&id).claimed, 0);
 }
 
 #[test]
@@ -315,15 +373,8 @@ fn create_rejects_bad_input() {
         Err(Error::BadPeopleCount)
     );
 
-    let mut many = Vec::new(&s.env);
-    for i in 0..=MAX_PEOPLE {
-        let mut code = [0; 32];
-        code[28..].copy_from_slice(&i.to_be_bytes());
-        many.push_back(BytesN::from_array(&s.env, &code));
-    }
+    let many = numbered_codes(&s.env, MAX_PEOPLE + 1);
     assert_eq!(s.try_create(1, &many, end), Err(Error::BadPeopleCount));
-    many.pop_back();
-    assert!(s.try_create(1, &many, end).is_ok());
 
     let mut twice = codes.clone();
     twice.push_back(codes.last_unchecked());
@@ -356,7 +407,6 @@ fn create_needs_the_senders_authorization() {
         s.token.address.clone(),
         AMOUNT,
         s.codes(),
-        s.root(),
         NOW + DAY,
         s.note(),
     );
@@ -370,9 +420,7 @@ fn create_needs_the_senders_authorization() {
                 sub_invokes: &[],
             },
         }])
-        .create(
-            &args.0, &args.1, &args.2, &args.3, &args.4, &args.5, &args.6,
-        );
+        .create(&args.0, &args.1, &args.2, &args.3, &args.4, &args.5);
 }
 
 #[test]
@@ -384,7 +432,6 @@ fn note_length_is_limited() {
             &s.token.address,
             &AMOUNT,
             &s.codes(),
-            &s.root(),
             &(NOW + DAY),
             &String::from_str(&s.env, &"n".repeat(length)),
         )
@@ -401,11 +448,101 @@ fn a_payout_the_sender_cannot_afford_changes_nothing() {
         &s.token.address,
         &(4 * AMOUNT),
         &s.codes(),
-        &s.root(),
         &(NOW + DAY),
         &s.note(),
     );
     assert!(result.is_err());
     assert_eq!(s.client.latest(), 0);
     assert_eq!(s.token.balance(&s.sender), 10 * AMOUNT);
+}
+
+/// Plays random moves, good and bad, and checks after each one that the money
+/// adds up: the contract holds exactly what open payouts still owe, and nothing
+/// is created, lost or paid twice.
+#[test]
+fn money_always_adds_up() {
+    for seed in 1..=60u64 {
+        let s = setup();
+        let mut random = seed;
+        // xorshift, so a failure can be repeated from its seed.
+        let mut pick = |limit: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % limit
+        };
+        let proofs = [
+            (WALLET_1, FIRST_NULLIFIER, s.first()),
+            (
+                WALLET_2,
+                FIRST_AGAIN_NULLIFIER,
+                s.proof(&FIRST_AGAIN_A, &FIRST_AGAIN_B, &FIRST_AGAIN_C),
+            ),
+            (
+                WALLET_2,
+                SECOND_NULLIFIER,
+                s.proof(&SECOND_A, &SECOND_B, &SECOND_C),
+            ),
+            (
+                WALLET_2,
+                THIRD_NULLIFIER,
+                s.proof(&THIRD_A, &THIRD_B, &THIRD_C),
+            ),
+        ];
+        let mut now = NOW;
+        let mut paid = 0;
+
+        for step in 0..25 {
+            match pick(8) {
+                0 | 1 => {
+                    let codes = s.codes().slice(0..2 + pick(2) as u32);
+                    let deadline = now + DAY * (1 + pick(3));
+                    // Fails without a trace once the sender runs out of money.
+                    let _ = s.client.try_create(
+                        &s.sender,
+                        &s.token.address,
+                        &(AMOUNT / 2),
+                        &codes,
+                        &deadline,
+                        &s.note(),
+                    );
+                }
+                2 => {
+                    now += DAY / 2 * pick(3);
+                    s.set_time(now);
+                }
+                3 => {
+                    let _ = s.client.try_refund(&(1 + pick(4) as u32));
+                }
+                _ => {
+                    // Any proof, for any payout, to either wallet.
+                    let (_, nullifier, proof) = &proofs[pick(4) as usize];
+                    let wallet = [WALLET_1, WALLET_2][pick(2) as usize];
+                    let id = 1 + pick(3) as u32;
+                    if s.claim(id, wallet, nullifier, proof).is_ok() {
+                        paid += s.client.payout(&id).amount;
+                    }
+                }
+            }
+
+            let mut owed = 0;
+            for id in 1..=s.client.latest() {
+                let payout = s.client.payout(&id);
+                assert!(payout.claimed <= payout.people);
+                if !payout.refunded {
+                    owed += payout.amount * (payout.people - payout.claimed) as i128;
+                }
+            }
+            let held = s.token.balance(&s.client.address);
+            let wallets =
+                s.token.balance(&s.wallet(WALLET_1)) + s.token.balance(&s.wallet(WALLET_2));
+            assert_eq!(held, owed, "seed {seed}, step {step}");
+            assert_eq!(wallets, paid, "seed {seed}, step {step}");
+            assert_eq!(
+                held + wallets + s.token.balance(&s.sender),
+                10 * AMOUNT,
+                "seed {seed}, step {step}"
+            );
+        }
+    }
 }
