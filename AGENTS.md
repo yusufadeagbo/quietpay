@@ -16,7 +16,8 @@ No environment variables or keys are needed. The tests create their own Testnet 
 
 ## Where things are
 
-- `circuits/claim.circom`: what a proof shows
+- `circuits/claim.circom`: what a proof shows, for the deployed contract
+- `circuits/shares.circom` and `web/src/lib/shares.ts`: different amounts per person, for the contract in this branch. See [docs/different-amounts.md](docs/different-amounts.md) before deploying
 - `contract/src/lib.rs`: the contract
 - `web/src/lib/field.ts`: pay codes, the Merkle tree and hashing
 - `web/src/lib/prove.ts`: makes a proof
