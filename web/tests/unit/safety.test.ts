@@ -50,7 +50,7 @@ describe("links", () => {
   it("don't mix up contracts", () => {
     expect(new Set(CONTRACTS.map((it) => payoutPath(it, 1))).size).toBe(CONTRACTS.length);
     expect(CONTRACTS[0]).toBe(CONTRACT_ID);
-    expect(parseRoute("#/payout/5")).toMatchObject({ contract: EARLIER_CONTRACTS[0] });
+    expect(parseRoute("#/payout/5")).toMatchObject({ contract: EARLIER_CONTRACTS.at(-1) });
   });
 
   it("say so when they aren't for this version", () => {
@@ -78,7 +78,7 @@ describe("saved data", () => {
   });
 
   it("survives damaged data", async () => {
-    for (const key of ["secret", "sent", "wallets", "claims", "pending", "testnet-sender"]) {
+    for (const key of ["secret", "sent", "wallets", "claims", "pending", "progress", "testnet-sender"]) {
       storage.items.set(`quietpay.${key}`, '{"broken');
     }
     const store = await load();
@@ -86,6 +86,8 @@ describe("saved data", () => {
     expect(store.sentPayouts(CONTRACTS)).toEqual([]);
     expect(store.madeWallets()).toEqual([]);
     expect(store.pendingPayment()).toBeUndefined();
+    expect(store.claimedTo({ contract: CONTRACT_ID, id: 3 }).size).toBe(0);
+    expect(store.progressOf({ contract: CONTRACT_ID, id: 3 }, 1n)).toBe(0);
     store.rememberSent({ contract: CONTRACT_ID, id: 3 });
     expect(store.sentPayouts(CONTRACTS)).toEqual([{ contract: CONTRACT_ID, id: 3 }]);
   });
@@ -97,10 +99,30 @@ describe("saved data", () => {
     expect(store.madeWallets().map((it) => it.secret())).toEqual(
       wallets.map((it) => it.secret()).reverse()
     );
-    store.rememberClaim({ contract: CONTRACT_ID, id: 1 }, "GA");
-    store.rememberClaim({ contract: CONTRACT_ID, id: 2 }, "GB");
-    expect(store.claimedTo({ contract: CONTRACT_ID, id: 1 })).toBe("GA");
-    expect(store.claimedTo({ contract: EARLIER_CONTRACTS[0], id: 1 })).toBeUndefined();
+    const payout = { contract: CONTRACT_ID, id: 1 };
+    store.rememberClaim(payout, "GA", 8);
+    store.rememberClaim(payout, "GA", 2);
+    store.rememberClaim(payout, "GB", 1);
+    store.rememberClaim({ ...payout, id: 2 }, "GC", 1);
+    const takeBack = store.rememberClaim(payout, "GD", 3);
+    takeBack();
+    expect([...store.claimedTo(payout)]).toEqual([["GA", 10], ["GB", 1]]);
+    expect(store.claimedTo({ contract: EARLIER_CONTRACTS[0], id: 1 }).size).toBe(0);
+  });
+
+  it("still reads claims saved before shares", async () => {
+    storage.items.set("quietpay.claims", JSON.stringify({ [`${CONTRACT_ID}/1`]: "GA" }));
+    const store = await load();
+    expect([...store.claimedTo({ contract: CONTRACT_ID, id: 1 })]).toEqual([["GA", 1]]);
+  });
+
+  it("keeps each key's progress apart", async () => {
+    const store = await load();
+    const payout = { contract: CONTRACT_ID, id: 1 };
+    store.saveProgress(payout, 1n, 5);
+    expect(store.progressOf(payout, 1n)).toBe(5);
+    expect(store.progressOf(payout, 2n)).toBe(0);
+    expect(store.progressOf({ ...payout, id: 2 }, 1n)).toBe(0);
   });
 });
 

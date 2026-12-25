@@ -40,8 +40,8 @@
   </div>
   {#if found.length}
     <ul class="mt-5 space-y-2">
-      {#each found as { contract, payout } (contract + payout.id)}
-        <PayoutRow {contract} {payout} action="Claim" waiting />
+      {#each found as { contract, payout, left } (contract + payout.id)}
+        <PayoutRow {contract} {payout} amount={left === undefined ? undefined : payout.share * BigInt(left)} action="Claim" waiting />
       {/each}
     </ul>
   {/if}

@@ -12,7 +12,11 @@ use soroban_sdk::{
 mod fixtures;
 use fixtures::*;
 
-const AMOUNT: i128 = 50_0000000;
+const SHARE: i128 = 50_0000000;
+/// What the sender starts with.
+const MONEY: i128 = 40 * SHARE;
+/// The three people have 3, 1 and 12 shares.
+const ALL_SHARES: u32 = 16;
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 24 * 60 * 60;
 
@@ -41,7 +45,7 @@ fn setup() -> Setup {
 
     let asset = env.register_stellar_asset_contract_v2(Address::generate(&env));
     let sender = Address::generate(&env);
-    StellarAssetClient::new(&env, &asset.address()).mint(&sender, &(10 * AMOUNT));
+    StellarAssetClient::new(&env, &asset.address()).mint(&sender, &MONEY);
 
     Setup {
         client: QuietpayClient::new(&env, &id),
@@ -59,6 +63,10 @@ impl Setup {
         )
     }
 
+    fn shares(&self) -> Vec<u32> {
+        Vec::from_iter(&self.env, SHARES)
+    }
+
     fn note(&self) -> String {
         String::from_str(&self.env, "December prizes")
     }
@@ -69,16 +77,18 @@ impl Setup {
 
     fn try_create(
         &self,
-        amount: i128,
+        share: i128,
         codes: &Vec<BytesN<32>>,
+        shares: &Vec<u32>,
         deadline: u64,
     ) -> Result<u32, Error> {
         self.client
             .try_create(
                 &self.sender,
                 &self.token.address,
-                &amount,
+                &share,
                 codes,
+                shares,
                 &deadline,
                 &self.note(),
             )
@@ -88,7 +98,8 @@ impl Setup {
 
     /// Three people, one day.
     fn create(&self) -> u32 {
-        self.try_create(AMOUNT, &self.codes(), NOW + DAY).unwrap()
+        self.try_create(SHARE, &self.codes(), &self.shares(), NOW + DAY)
+            .unwrap()
     }
 
     fn wallet(&self, address: &str) -> Address {
@@ -103,26 +114,27 @@ impl Setup {
         }
     }
 
-    fn claim(
-        &self,
-        id: u32,
-        wallet: &str,
-        nullifier: &[u8; 32],
-        proof: &Proof,
-    ) -> Result<(), Error> {
+    fn claim(&self, id: u32, claim: &Claim) -> Result<(), Error> {
+        let nullifiers = Vec::from_iter(
+            &self.env,
+            claim
+                .nullifiers
+                .iter()
+                .map(|n| BytesN::from_array(&self.env, n)),
+        );
         self.client
             .try_claim(
                 &id,
-                &self.wallet(wallet),
-                &BytesN::from_array(&self.env, nullifier),
-                proof,
+                &self.wallet(claim.wallet),
+                &nullifiers,
+                &self.proof(&claim.a, &claim.b, &claim.c),
             )
             .map(|ok| ok.unwrap())
             .map_err(|error| error.unwrap())
     }
 
-    fn first(&self) -> Proof {
-        self.proof(&FIRST_A, &FIRST_B, &FIRST_C)
+    fn balance(&self, wallet: &str) -> i128 {
+        self.token.balance(&self.wallet(wallet))
     }
 
     fn set_time(&self, timestamp: u64) {
@@ -138,11 +150,15 @@ fn create_locks_the_full_amount() {
     let id = s.create();
 
     assert_eq!(id, 1);
-    assert_eq!(s.token.balance(&s.client.address), 3 * AMOUNT);
-    assert_eq!(s.token.balance(&s.sender), 7 * AMOUNT);
+    assert_eq!(s.token.balance(&s.client.address), 16 * SHARE);
+    assert_eq!(s.token.balance(&s.sender), MONEY - 16 * SHARE);
     assert_eq!(s.client.codes(&id), s.codes());
+    assert_eq!(s.client.shares(&id), s.shares());
     let payout = s.client.payout(&id);
-    assert_eq!((payout.people, payout.claimed), (3, 0));
+    assert_eq!(
+        (payout.people, payout.shares, payout.claimed),
+        (3, ALL_SHARES, 0)
+    );
     assert_eq!(payout.note, s.note());
     assert_eq!(s.client.latest(), 1);
     assert_eq!(s.create(), 2);
@@ -150,20 +166,17 @@ fn create_locks_the_full_amount() {
 }
 
 #[test]
-fn everyone_can_claim_once() {
+fn everyone_can_claim_all_their_shares_in_parts() {
     let s = setup();
     let id = s.create();
-
-    assert_eq!(s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()), Ok(()));
-    let second = s.proof(&SECOND_A, &SECOND_B, &SECOND_C);
-    assert_eq!(s.claim(id, WALLET_2, &SECOND_NULLIFIER, &second), Ok(()));
-    let third = s.proof(&THIRD_A, &THIRD_B, &THIRD_C);
-    assert_eq!(s.claim(id, WALLET_2, &THIRD_NULLIFIER, &third), Ok(()));
-
-    assert_eq!(s.token.balance(&s.wallet(WALLET_1)), AMOUNT);
-    assert_eq!(s.token.balance(&s.wallet(WALLET_2)), 2 * AMOUNT);
+    for claim in [&FIRST, &THIRD, &SECOND, &FIRST_REST, &THIRD_REST] {
+        assert_eq!(s.claim(id, claim), Ok(()));
+    }
+    // Two of the first person's shares and four of the third's.
+    assert_eq!(s.balance(WALLET_1), 6 * SHARE);
+    assert_eq!(s.balance(WALLET_2), 10 * SHARE);
     assert_eq!(s.token.balance(&s.client.address), 0);
-    assert_eq!(s.client.payout(&id).claimed, 3);
+    assert_eq!(s.client.payout(&id).claimed, ALL_SHARES);
 }
 
 #[test]
@@ -171,65 +184,106 @@ fn claim_needs_no_authorization() {
     let s = setup();
     let id = s.create();
     s.env.set_auths(&[]);
-    assert_eq!(s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()), Ok(()));
+    assert_eq!(s.claim(id, &FIRST), Ok(()));
 }
 
 #[test]
-fn second_claim_is_rejected_even_with_a_new_proof_and_wallet() {
+fn a_share_cannot_be_claimed_again_with_a_new_proof_and_wallet() {
     let s = setup();
     let id = s.create();
-    assert_eq!(s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()), Ok(()));
-
-    assert_eq!(FIRST_NULLIFIER, FIRST_AGAIN_NULLIFIER);
-    let again = s.proof(&FIRST_AGAIN_A, &FIRST_AGAIN_B, &FIRST_AGAIN_C);
-    assert_eq!(
-        s.claim(id, WALLET_2, &FIRST_AGAIN_NULLIFIER, &again),
-        Err(Error::AlreadyClaimed)
-    );
+    assert_eq!(s.claim(id, &FIRST), Ok(()));
+    assert_eq!(FIRST.nullifiers, FIRST_AGAIN.nullifiers);
+    assert_eq!(s.claim(id, &FIRST), Err(Error::AlreadyClaimed));
+    assert_eq!(s.claim(id, &FIRST_AGAIN), Err(Error::AlreadyClaimed));
     assert!(s
         .client
-        .is_claimed(&id, &BytesN::from_array(&s.env, &FIRST_NULLIFIER)));
+        .is_claimed(&id, &BytesN::from_array(&s.env, &FIRST.nullifiers[0])));
+}
+
+#[test]
+fn a_claim_that_is_partly_used_pays_nothing() {
+    let s = setup();
+    let id = s.create();
+    assert_eq!(s.claim(id, &FIRST), Ok(()));
+    // Its first share is gone, but its second isn't.
+    assert_eq!(s.claim(id, &FIRST_OVERLAP), Err(Error::AlreadyClaimed));
+    assert_eq!(s.balance(WALLET_2), 0);
+    // The failed attempt didn't use up the share that was left.
+    assert_eq!(s.claim(id, &FIRST_REST), Ok(()));
+    assert_eq!(s.balance(WALLET_2), SHARE);
+}
+
+#[test]
+fn a_claim_cannot_be_stretched_shrunk_or_reordered() {
+    let s = setup();
+    let id = s.create();
+    let [one, two] = [FIRST.nullifiers[0], FIRST.nullifiers[1]];
+    let extra = FIRST_REST.nullifiers[0];
+    let try_with = |nullifiers: &'static [[u8; 32]]| {
+        s.claim(
+            id,
+            &Claim {
+                nullifiers,
+                ..FIRST
+            },
+        )
+    };
+    let leak = |list: &[[u8; 32]]| -> &'static [[u8; 32]] {
+        std::boxed::Box::leak(list.to_vec().into_boxed_slice())
+    };
+
+    assert_eq!(try_with(leak(&[one])), Err(Error::InvalidProof));
+    assert_eq!(try_with(leak(&[two, one])), Err(Error::InvalidProof));
+    assert_eq!(try_with(leak(&[one, two, extra])), Err(Error::InvalidProof));
+    // Zeros are what the circuit uses for places that aren't taken.
+    assert_eq!(
+        try_with(leak(&[one, two, [0; 32]])),
+        Err(Error::InvalidProof)
+    );
+    assert_eq!(try_with(leak(&[one, one])), Err(Error::AlreadyClaimed));
+    assert_eq!(try_with(&[]), Err(Error::BadShares));
+    assert_eq!(try_with(leak(&[one; 9])), Err(Error::BadShares));
+
+    assert_eq!(s.claim(id, &FIRST), Ok(()));
 }
 
 #[test]
 fn altered_proof_or_nullifier_does_not_pay_twice() {
+    static ALIASED: [[u8; 32]; 2] = [ALIASED_NULLIFIER, FIRST.nullifiers[1]];
     // Each one is valid by itself, so only the claim record stops it.
-    for (a, b, nullifier) in [
-        (ALTERED_A, ALTERED_B, FIRST_NULLIFIER),
-        (FIRST_A, FIRST_B, ALIASED_NULLIFIER),
+    for altered in [
+        Claim {
+            a: ALTERED_A,
+            b: ALTERED_B,
+            ..FIRST
+        },
+        Claim {
+            nullifiers: &ALIASED,
+            ..FIRST
+        },
     ] {
         let fresh = setup();
         let id = fresh.create();
-        let proof = fresh.proof(&a, &b, &FIRST_C);
-        assert_eq!(fresh.claim(id, WALLET_1, &nullifier, &proof), Ok(()));
+        assert_eq!(fresh.claim(id, &altered), Ok(()));
 
         let used = setup();
         let id = used.create();
-        assert_eq!(
-            used.claim(id, WALLET_1, &FIRST_NULLIFIER, &used.first()),
-            Ok(())
-        );
-        assert_eq!(
-            used.claim(id, WALLET_1, &nullifier, &proof_in(&used, &a, &b)),
-            Err(Error::AlreadyClaimed)
-        );
+        assert_eq!(used.claim(id, &FIRST), Ok(()));
+        assert_eq!(used.claim(id, &altered), Err(Error::AlreadyClaimed));
     }
-}
-
-fn proof_in(s: &Setup, a: &[u8; 64], b: &[u8; 128]) -> Proof {
-    s.proof(a, b, &FIRST_C)
 }
 
 #[test]
 fn copied_proof_cannot_be_redirected() {
     let s = setup();
     let id = s.create();
-    assert_eq!(
-        s.claim(id, WALLET_2, &FIRST_NULLIFIER, &s.first()),
-        Err(Error::InvalidProof)
-    );
+    let stolen = Claim {
+        wallet: WALLET_2,
+        ..FIRST
+    };
+    assert_eq!(s.claim(id, &stolen), Err(Error::InvalidProof));
     // The failed attempt didn't use up the real claim.
-    assert_eq!(s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()), Ok(()));
+    assert_eq!(s.claim(id, &FIRST), Ok(()));
 }
 
 #[test]
@@ -237,27 +291,27 @@ fn proof_does_not_work_for_another_payout_or_nullifier() {
     let s = setup();
     s.create();
     let other = s.create();
-    assert_eq!(
-        s.claim(other, WALLET_1, &FIRST_NULLIFIER, &s.first()),
-        Err(Error::InvalidProof)
-    );
-    assert_eq!(
-        s.claim(1, WALLET_1, &SECOND_NULLIFIER, &s.first()),
-        Err(Error::InvalidProof)
-    );
+    assert_eq!(s.claim(other, &FIRST), Err(Error::InvalidProof));
+    let mixed = Claim {
+        nullifiers: &THIRD.nullifiers[..2],
+        ..FIRST
+    };
+    assert_eq!(s.claim(1, &mixed), Err(Error::InvalidProof));
 }
 
 #[test]
-fn proof_does_not_work_for_another_list() {
-    let s = setup();
-    let id = s
-        .try_create(AMOUNT, &s.codes().slice(0..2), NOW + DAY)
-        .unwrap();
-    assert_ne!(s.client.payout(&id).root, s.root());
-    assert_eq!(
-        s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()),
-        Err(Error::InvalidProof)
-    );
+fn proof_does_not_work_for_another_list_or_other_shares() {
+    for (people, extra) in [(2, 0), (3, 1)] {
+        let s = setup();
+        let mut shares = s.shares().slice(0..people);
+        let last = shares.pop_back_unchecked();
+        shares.push_back(last + extra);
+        let id = s
+            .try_create(SHARE, &s.codes().slice(0..people), &shares, NOW + DAY)
+            .unwrap();
+        assert_ne!(s.client.payout(&id).root, s.root());
+        assert_eq!(s.claim(id, &FIRST), Err(Error::InvalidProof));
+    }
 }
 
 /// A list that isn't real pay codes, but is in order.
@@ -271,6 +325,11 @@ fn numbered_codes(env: &Env, count: u32) -> Vec<BytesN<32>> {
     codes
 }
 
+/// 1, 2, 3 and so on.
+fn numbered_shares(env: &Env, count: u32) -> Vec<u32> {
+    Vec::from_iter(env, 1..=count)
+}
+
 #[test]
 fn the_contract_builds_the_same_tree_as_the_app() {
     let s = setup();
@@ -278,7 +337,12 @@ fn the_contract_builds_the_same_tree_as_the_app() {
     for (count, root) in ROOTS {
         s.env.cost_estimate().budget().reset_unlimited();
         let id = s
-            .try_create(1, &numbered_codes(&s.env, count), NOW + DAY)
+            .try_create(
+                1,
+                &numbered_codes(&s.env, count),
+                &numbered_shares(&s.env, count),
+                NOW + DAY,
+            )
             .unwrap();
         // The network allows 400 million per transaction. This leaves room for
         // the overhead of running as Wasm, which isn't counted here.
@@ -302,7 +366,7 @@ fn codes_outside_the_field_are_rejected() {
         } else {
             codes.push_back(code);
         }
-        s.try_create(1, &codes, NOW + DAY)
+        s.try_create(1, &codes, &numbered_shares(&s.env, 4), NOW + DAY)
     };
     let mut largest = FIELD_SIZE;
     largest[31] = 0;
@@ -317,10 +381,11 @@ fn codes_outside_the_field_are_rejected() {
 fn money_cannot_be_claimed_into_the_contract_itself() {
     let s = setup();
     let id = s.create();
-    assert_eq!(
-        s.claim(id, CONTRACT, &FIRST_NULLIFIER, &s.first()),
-        Err(Error::BadRecipient)
-    );
+    let stuck = Claim {
+        wallet: CONTRACT,
+        ..FIRST
+    };
+    assert_eq!(s.claim(id, &stuck), Err(Error::BadRecipient));
     assert_eq!(s.client.payout(&id).claimed, 0);
 }
 
@@ -328,19 +393,15 @@ fn money_cannot_be_claimed_into_the_contract_itself() {
 fn claims_close_and_refunds_open_at_the_deadline() {
     let s = setup();
     let id = s.create();
-    assert_eq!(s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()), Ok(()));
+    assert_eq!(s.claim(id, &FIRST), Ok(()));
 
     s.set_time(NOW + DAY - 1);
     assert_eq!(s.client.try_refund(&id), Err(Ok(Error::PayoutStillOpen)));
 
     s.set_time(NOW + DAY);
-    let second = s.proof(&SECOND_A, &SECOND_B, &SECOND_C);
-    assert_eq!(
-        s.claim(id, WALLET_2, &SECOND_NULLIFIER, &second),
-        Err(Error::PayoutClosed)
-    );
-    assert_eq!(s.client.refund(&id), 2 * AMOUNT);
-    assert_eq!(s.token.balance(&s.sender), 9 * AMOUNT);
+    assert_eq!(s.claim(id, &SECOND), Err(Error::PayoutClosed));
+    assert_eq!(s.client.refund(&id), 14 * SHARE);
+    assert_eq!(s.token.balance(&s.sender), MONEY - 2 * SHARE);
     assert_eq!(s.client.try_refund(&id), Err(Ok(Error::NothingToRefund)));
 }
 
@@ -348,38 +409,60 @@ fn claims_close_and_refunds_open_at_the_deadline() {
 fn a_refund_only_takes_its_own_payout() {
     let s = setup();
     let first = s.create();
-    s.try_create(AMOUNT, &s.codes(), NOW + 10 * DAY).unwrap();
+    s.try_create(SHARE, &s.codes(), &s.shares(), NOW + 10 * DAY)
+        .unwrap();
     s.set_time(NOW + DAY);
     s.client.refund(&first);
-    assert_eq!(s.token.balance(&s.client.address), 3 * AMOUNT);
+    assert_eq!(s.token.balance(&s.client.address), 16 * SHARE);
 }
 
 #[test]
 fn create_rejects_bad_input() {
     let s = setup();
-    let codes = s.codes();
-    let end = NOW + DAY;
+    let (codes, shares, end) = (s.codes(), s.shares(), NOW + DAY);
+    let list = |values: &[u32]| Vec::from_slice(&s.env, values);
 
-    assert_eq!(s.try_create(0, &codes, end), Err(Error::BadAmount));
-    assert_eq!(s.try_create(-1, &codes, end), Err(Error::BadAmount));
-    assert_eq!(s.try_create(i128::MAX, &codes, end), Err(Error::BadAmount));
-    assert_eq!(s.try_create(AMOUNT, &codes, NOW), Err(Error::BadDeadline));
+    for share in [0, -1, i128::MAX, i128::MAX / 15] {
+        assert_eq!(
+            s.try_create(share, &codes, &shares, end),
+            Err(Error::BadAmount)
+        );
+    }
+    for deadline in [NOW, NOW + 91 * DAY] {
+        assert_eq!(
+            s.try_create(SHARE, &codes, &shares, deadline),
+            Err(Error::BadDeadline)
+        );
+    }
     assert_eq!(
-        s.try_create(AMOUNT, &codes, NOW + 91 * DAY),
-        Err(Error::BadDeadline)
-    );
-    assert_eq!(
-        s.try_create(AMOUNT, &codes.slice(0..1), end),
+        s.try_create(SHARE, &codes.slice(0..1), &shares.slice(0..1), end),
         Err(Error::BadPeopleCount)
     );
+    for bad in [
+        list(&[]),
+        list(&[1, 1]),
+        list(&[1, 1, 1, 1]),
+        list(&[1, 0, 1]),
+        list(&[1, 1, MAX_SHARES + 1]),
+        list(&[1, 1, u32::MAX]),
+    ] {
+        assert_eq!(s.try_create(1, &codes, &bad, end), Err(Error::BadShares));
+    }
+    assert!(s
+        .try_create(1, &codes, &list(&[1, MAX_SHARES, MAX_SHARES]), end)
+        .is_ok());
 
     let many = numbered_codes(&s.env, MAX_PEOPLE + 1);
-    assert_eq!(s.try_create(1, &many, end), Err(Error::BadPeopleCount));
+    let ones = numbered_shares(&s.env, MAX_PEOPLE + 1);
+    assert_eq!(
+        s.try_create(1, &many, &ones, end),
+        Err(Error::BadPeopleCount)
+    );
 
     let mut twice = codes.clone();
     twice.push_back(codes.last_unchecked());
     assert_eq!(
-        s.try_create(AMOUNT, &twice, end),
+        s.try_create(SHARE, &twice, &list(&[1, 1, 1, 1]), end),
         Err(Error::CodesNotSorted)
     );
 }
@@ -391,10 +474,7 @@ fn unknown_payout_is_reported() {
         s.client.try_payout(&9),
         Err(Ok(Error::PayoutNotFound))
     ));
-    assert_eq!(
-        s.claim(9, WALLET_1, &FIRST_NULLIFIER, &s.first()),
-        Err(Error::PayoutNotFound)
-    );
+    assert_eq!(s.claim(9, &FIRST), Err(Error::PayoutNotFound));
 }
 
 #[test]
@@ -405,8 +485,9 @@ fn create_needs_the_senders_authorization() {
     let args = (
         s.sender.clone(),
         s.token.address.clone(),
-        AMOUNT,
+        SHARE,
         s.codes(),
+        s.shares(),
         NOW + DAY,
         s.note(),
     );
@@ -420,7 +501,9 @@ fn create_needs_the_senders_authorization() {
                 sub_invokes: &[],
             },
         }])
-        .create(&args.0, &args.1, &args.2, &args.3, &args.4, &args.5);
+        .create(
+            &args.0, &args.1, &args.2, &args.3, &args.4, &args.5, &args.6,
+        );
 }
 
 #[test]
@@ -430,8 +513,9 @@ fn note_length_is_limited() {
         s.client.try_create(
             &s.sender,
             &s.token.address,
-            &AMOUNT,
+            &SHARE,
             &s.codes(),
+            &s.shares(),
             &(NOW + DAY),
             &String::from_str(&s.env, &"n".repeat(length)),
         )
@@ -446,22 +530,23 @@ fn a_payout_the_sender_cannot_afford_changes_nothing() {
     let result = s.client.try_create(
         &s.sender,
         &s.token.address,
-        &(4 * AMOUNT),
+        &(3 * SHARE),
         &s.codes(),
+        &s.shares(),
         &(NOW + DAY),
         &s.note(),
     );
     assert!(result.is_err());
     assert_eq!(s.client.latest(), 0);
-    assert_eq!(s.token.balance(&s.sender), 10 * AMOUNT);
+    assert_eq!(s.token.balance(&s.sender), MONEY);
 }
 
 /// Plays random moves, good and bad, and checks after each one that the money
 /// adds up: the contract holds exactly what open payouts still owe, and nothing
 /// is created, lost or paid twice.
-#[test]
-fn money_always_adds_up() {
-    for seed in 1..=60u64 {
+fn money_adds_up(seeds: core::ops::RangeInclusive<u64>) {
+    let mut claimed = 0;
+    for seed in seeds {
         let s = setup();
         let mut random = seed;
         // xorshift, so a failure can be repeated from its seed.
@@ -471,23 +556,14 @@ fn money_always_adds_up() {
             random ^= random << 17;
             random % limit
         };
-        let proofs = [
-            (WALLET_1, FIRST_NULLIFIER, s.first()),
-            (
-                WALLET_2,
-                FIRST_AGAIN_NULLIFIER,
-                s.proof(&FIRST_AGAIN_A, &FIRST_AGAIN_B, &FIRST_AGAIN_C),
-            ),
-            (
-                WALLET_2,
-                SECOND_NULLIFIER,
-                s.proof(&SECOND_A, &SECOND_B, &SECOND_C),
-            ),
-            (
-                WALLET_2,
-                THIRD_NULLIFIER,
-                s.proof(&THIRD_A, &THIRD_B, &THIRD_C),
-            ),
+        let claims = [
+            FIRST,
+            FIRST_AGAIN,
+            FIRST_OVERLAP,
+            FIRST_REST,
+            SECOND,
+            THIRD,
+            THIRD_REST,
         ];
         let mut now = NOW;
         let mut paid = 0;
@@ -495,14 +571,16 @@ fn money_always_adds_up() {
         for step in 0..25 {
             match pick(8) {
                 0 | 1 => {
-                    let codes = s.codes().slice(0..2 + pick(2) as u32);
+                    // The proofs only fit the full list.
+                    let people = 2 + pick(4).min(1) as u32;
                     let deadline = now + DAY * (1 + pick(3));
                     // Fails without a trace once the sender runs out of money.
                     let _ = s.client.try_create(
                         &s.sender,
                         &s.token.address,
-                        &(AMOUNT / 2),
-                        &codes,
+                        &(SHARE / 2),
+                        &s.codes().slice(0..people),
+                        &s.shares().slice(0..people),
                         &deadline,
                         &s.note(),
                     );
@@ -515,12 +593,15 @@ fn money_always_adds_up() {
                     let _ = s.client.try_refund(&(1 + pick(4) as u32));
                 }
                 _ => {
-                    // Any proof, for any payout, to either wallet.
-                    let (_, nullifier, proof) = &proofs[pick(4) as usize];
-                    let wallet = [WALLET_1, WALLET_2][pick(2) as usize];
-                    let id = 1 + pick(3) as u32;
-                    if s.claim(id, wallet, nullifier, proof).is_ok() {
-                        paid += s.client.payout(&id).amount;
+                    // Any proof, usually for the payout it was made for.
+                    let mut claim = claims[pick(7) as usize];
+                    if pick(6) == 0 {
+                        claim.wallet = [WALLET_1, WALLET_2][pick(2) as usize];
+                    }
+                    let id = 1 + pick(6).saturating_sub(4) as u32;
+                    if s.claim(id, &claim).is_ok() {
+                        paid += s.client.payout(&id).share * claim.nullifiers.len() as i128;
+                        claimed += 1;
                     }
                 }
             }
@@ -528,21 +609,43 @@ fn money_always_adds_up() {
             let mut owed = 0;
             for id in 1..=s.client.latest() {
                 let payout = s.client.payout(&id);
-                assert!(payout.claimed <= payout.people);
+                assert!(payout.claimed <= payout.shares);
                 if !payout.refunded {
-                    owed += payout.amount * (payout.people - payout.claimed) as i128;
+                    owed += payout.share * (payout.shares - payout.claimed) as i128;
                 }
             }
             let held = s.token.balance(&s.client.address);
-            let wallets =
-                s.token.balance(&s.wallet(WALLET_1)) + s.token.balance(&s.wallet(WALLET_2));
+            let wallets = s.balance(WALLET_1) + s.balance(WALLET_2);
             assert_eq!(held, owed, "seed {seed}, step {step}");
             assert_eq!(wallets, paid, "seed {seed}, step {step}");
             assert_eq!(
                 held + wallets + s.token.balance(&s.sender),
-                10 * AMOUNT,
+                MONEY,
                 "seed {seed}, step {step}"
             );
         }
     }
+    // The games are only worth something if plenty of the claims work.
+    assert!(claimed > 25, "only {claimed} claims worked");
+}
+
+// Split up so they run at the same time.
+#[test]
+fn money_always_adds_up_1() {
+    money_adds_up(1..=15);
+}
+
+#[test]
+fn money_always_adds_up_2() {
+    money_adds_up(16..=30);
+}
+
+#[test]
+fn money_always_adds_up_3() {
+    money_adds_up(31..=45);
+}
+
+#[test]
+fn money_always_adds_up_4() {
+    money_adds_up(46..=60);
 }

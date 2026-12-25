@@ -26,7 +26,7 @@
       <ul class="mt-5 space-y-2">
         {#each results as { contract, id, payout, problem } (contract + id)}
           {#if payout}
-            <PayoutRow {contract} {payout} action="Open" />
+            <PayoutRow {contract} {payout} amount={payout.share * BigInt(payout.shares)} action="Open" />
           {:else}
             <li class="rounded-xl bg-white p-5 sm:px-7"><strong>Payout {id}</strong> couldn't be loaded. {problem}</li>
           {/if}

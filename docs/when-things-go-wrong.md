@@ -14,6 +14,8 @@ What Quietpay does in the cases that usually lose people money or trust. Each ro
 | The wallet is on another network, declines, or has too little money | Explained before or instead of paying | `payout.spec.ts` |
 | Codes pasted from a spreadsheet or a chat, with names | The codes are picked out. Names stay on the device | `input.test.ts` |
 | A typo in a code, or the same code twice | The line number is shown. Every code has a checksum | `field.test.ts`, `input.test.ts` |
+| An amount that could be read two ways, like `1,5` or `1.234` | Refused with its line number, never guessed. The slip lists how many people get each amount | `input.test.ts`, `payout.spec.ts` |
+| Amounts too uneven to split into equal shares | The app offers to round them, and changes the list so it shows what will be paid | `input.test.ts`, `payout.spec.ts` |
 | Someone sends their secret key instead of their code | The payer is told, so that person can make a new one | `input.test.ts` |
 | The device's clock is wrong | Deadlines use Stellar's clock | `disasters.spec.ts` |
 
@@ -23,7 +25,10 @@ What Quietpay does in the cases that usually lose people money or trust. Each ro
 |---|---|---|
 | The page closes during a claim to a new wallet | The wallet's key was saved before the claim was sent. It's under **Get paid** | `disasters.spec.ts` |
 | Someone copies a claim and changes the wallet | The proof names the wallet, so it fails | `tests.rs`, `live-test.ts` |
-| The same person claims twice, with a new proof or wallet | Rejected | `tests.rs`, `live-test.ts` |
+| Someone claims a share twice, or more shares than they have | Rejected, and a claim that is only partly valid pays nothing | `tests.rs`, `live-test.ts` |
+| The best paid take everything to one wallet, which would show it's theirs | The app suggests a safe amount, and warns when only one person could own the wallet | `shares.test.ts`, `payout.spec.ts` |
+| Part of the pay was claimed on another device | The app finds where to continue | `inbox.test.ts` |
+| A claim in several payments stops halfway | What arrived is kept. The app says how much, and offers the rest | Not tested |
 | The wallet can't hold USDC, is blocked by Circle, or is at its own limit | Checked before making a proof | `payout.spec.ts` for the first |
 | The money is claimed to Quietpay's own address | Rejected, because it would be stuck | `tests.rs`, `live-test.ts` |
 | The proof files arrive damaged or replaced | They're checked against fixed hashes, then downloaded again | `safety.test.ts` for the hashes |

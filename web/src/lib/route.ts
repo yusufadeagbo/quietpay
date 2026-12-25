@@ -4,8 +4,18 @@ import { CONTRACT_ID } from "./deployment.ts";
  * Contracts from earlier versions that the app still works with, newest first.
  * Their payouts can be claimed and refunded, but new ones go to CONTRACT_ID.
  */
-export const EARLIER_CONTRACTS = ["CBPOCSU37USYJGYFK55OI7YMQCTU6XLYUXAUERO5JXC4OBR6BACPQ4VI"];
+export const EARLIER_CONTRACTS = [
+  "CBK3TL5BQL3XTQNYKHG64LPUHZE2IWOHGNP6G6CVA4OCMVTRJAWPRYIN",
+  "CBPOCSU37USYJGYFK55OI7YMQCTU6XLYUXAUERO5JXC4OBR6BACPQ4VI"
+];
 export const CONTRACTS = [CONTRACT_ID, ...EARLIER_CONTRACTS];
+
+/** Whether a contract is from before shares, when everyone got the same amount. */
+const SAME_FOR_ALL = new Set(EARLIER_CONTRACTS);
+export const sameForAll = (contract: string) => SAME_FOR_ALL.has(contract);
+
+/** Links to this one had only a number. */
+const BARE_NUMBERS = "CBPOCSU37USYJGYFK55OI7YMQCTU6XLYUXAUERO5JXC4OBR6BACPQ4VI";
 
 const TAG_LENGTH = 7;
 export const contractTag = (contract: string) => contract.slice(0, TAG_LENGTH);
@@ -37,7 +47,6 @@ export function parseRoute(hash: string): Route {
   const match = /^#\/(payout|prove)\/(?:([A-Z2-7]+)-)?(\d{1,9})$/.exec(hash);
   if (!match) return { page: /^#\/(payout|prove)\//.test(hash) ? "unknown-payout" : "home" };
   const page = match[1] === "prove" ? "prove" : "payout";
-  // Links had only a number before the contract that is now the newest earlier one.
-  const contract = match[2] ? contractFromTag(match[2]) : EARLIER_CONTRACTS[0];
+  const contract = match[2] ? contractFromTag(match[2]) : BARE_NUMBERS;
   return contract ? { page, contract, id: Number(match[3]) } : { page: "unknown-payout" };
 }

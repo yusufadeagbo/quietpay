@@ -1,6 +1,7 @@
 import { currencyOf } from "./assets.ts";
-import { getCodes, getLatestId, getPayout, isClaimed, now, type Payout } from "./chain.ts";
-import { merkleRoot, nullifierFor, payCode, payoutInput } from "./field.ts";
+import { getEntries, getLatestId, getPayout, isClaimed, now, type Payout } from "./chain.ts";
+import { markerOf, rootOf, sharesOf } from "./claim.ts";
+import { progressOf } from "./store.ts";
 
 /** How many payouts to look through at a time. */
 export const SCAN_LIMIT = 40;
@@ -25,6 +26,8 @@ export interface Found {
   payout: Payout;
   /** The key that can claim it. */
   secret: bigint;
+  /** How many shares it can still claim. Missing if some were claimed on another device. */
+  left?: number;
 }
 
 export interface Search {
@@ -58,15 +61,28 @@ async function searchFrom(
   const results = await mapLimited(all.slice(start, end), async ({ contract, id }) => {
     const payout = await getPayout(contract, id);
     if (now() >= payout.deadline) return [];
-    const input = await payoutInput(contract, id);
-    const [codes, claimed] = await Promise.all([
-      getCodes(contract, id),
-      Promise.all(secrets.map((secret) => isClaimed(contract, id, nullifierFor(secret, input))))
+    const [entries, mine] = await Promise.all([
+      getEntries(contract, id),
+      Promise.all(
+        secrets.map(async (secret) => {
+          // Whatever was claimed here is known. This asks about the share after it.
+          const known = progressOf({ contract, id }, secret);
+          const next = await markerOf(contract, id, secret, known);
+          return { secret, known, claimed: await isClaimed(contract, id, next) };
+        })
+      )
     ]);
-    const secret = secrets.find((it, i) => !claimed[i] && codes.includes(payCode(it)));
-    if (secret === undefined) return [];
-    const genuine = currencyOf(payout.token) && merkleRoot(codes) === payout.root;
-    return genuine ? [{ contract, payout, secret }] : [];
+    const genuine = currencyOf(payout.token) && rootOf(contract, entries) === payout.root;
+    if (!genuine) return [];
+    for (const { secret, known, claimed } of mine) {
+      const left = sharesOf(entries, secret) - known;
+      // If the next one is gone, some were claimed on another device. Counting them
+      // here would show the server which payout is ours, so that waits until it's
+      // opened.
+      if (claimed && left > 1) return [{ contract, payout, secret }];
+      if (!claimed && left > 0) return [{ contract, payout, secret, left }];
+    }
+    return [];
   });
   return {
     found: results.flat(),

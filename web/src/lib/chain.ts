@@ -18,7 +18,9 @@ import {
 
 import type { Currency } from "./assets.ts";
 import { fromBytes, toBytes32, toHex } from "./field.ts";
-import type { ClaimProof } from "./prove.ts";
+import type { AnyProof } from "./prove.ts";
+import type { Entry } from "./shares.ts";
+import { sameForAll } from "./route.ts";
 import { keypairSigner, type Signer, WalletError } from "./signer.ts";
 
 const RPC_URL = "https://soroban-testnet.stellar.org";
@@ -37,10 +39,10 @@ const ERRORS: Record<number, string> = {
   [TOKEN_BALANCE_TOO_LOW]: "The account doesn't have enough money for this.",
   [TOKEN_TRUSTLINE_MISSING]: "One of the accounts isn't set up to hold this currency.",
   101: "There's no payout with this number.",
-  102: "A payout needs between 2 and 256 people.",
+  102: "A payout needs between 2 and 128 people.",
   103: "The amount must be more than zero.",
   104: "The deadline must be within the next 90 days.",
-  105: "This pay code was already used to claim this payout.",
+  105: "This was already claimed.",
   106: "The proof was rejected.",
   107: "This payout has closed.",
   108: "This payout is still open, so it can't be refunded yet.",
@@ -48,15 +50,20 @@ const ERRORS: Record<number, string> = {
   110: "The pay codes are out of order, or one is in the list twice.",
   111: "The label is too long.",
   112: "One of the pay codes isn't valid.",
-  113: "The money can't go to Quietpay itself. Use another wallet."
+  113: "The money can't go to Quietpay itself. Use another wallet.",
+  114: "Someone on the list has too many or too few shares."
 };
 
 export interface Payout {
   id: number;
   sender: string;
   token: string;
-  amount: bigint;
+  /** What one share is worth. */
+  share: bigint;
   people: number;
+  /** Everyone's together. */
+  shares: number;
+  /** How many of the shares. */
   claimed: number;
   root: bigint;
   /** Unix seconds. */
@@ -342,7 +349,7 @@ function call(
 /** How many payouts can be made at the same moment without getting in each other's way. */
 const RESERVED = 5;
 const MAX_INSTRUCTIONS = 400_000_000;
-/** The most one payout can take up, with 256 people and the longest label. */
+/** The most one payout can take up, with 128 people and the longest label. */
 const LARGEST_PAYOUT_BYTES = 9_500;
 /** More than the network charges for one more entry, in stroops. */
 const FEE_PER_ENTRY = 10_000n;
@@ -374,7 +381,7 @@ function reserveNumbers(transaction: Transaction, contractId: string, next: numb
   const builder = new SorobanDataBuilder(data);
   const listed = new Set(builder.getReadWrite().map((key) => key.toXDR("base64")));
   const extra = Array.from({ length: RESERVED }, (_, i) => next + i)
-    .flatMap((id) => [entry("Payout", id), entry("Codes", id)])
+    .flatMap((id) => [entry("Payout", id), entry("Codes", id), entry("Shares", id)])
     .filter((key) => !listed.has(key.toXDR("base64")));
 
   const resourceFee = BigInt(data.resourceFee.toString()) + FEE_PER_ENTRY * BigInt(extra.length);
@@ -394,10 +401,10 @@ function reserveNumbers(transaction: Transaction, contractId: string, next: numb
 
 export interface NewPayout {
   currency: Currency;
-  /** For each person, in the smallest unit. */
-  amount: bigint;
-  /** In ascending order. */
-  codes: bigint[];
+  /** What one share is worth, in the smallest unit. */
+  share: bigint;
+  /** In any order. The contract gets them sorted, which hides the original order. */
+  entries: Entry[];
   /** Unix seconds. */
   deadline: number;
   note: string;
@@ -409,11 +416,13 @@ export async function createPayout(
   payout: NewPayout,
   onSigned?: (sent: Sent) => void
 ): Promise<Receipt & { id: number }> {
+  const entries = [...payout.entries].sort((a, b) => (a.code < b.code ? -1 : 1));
   const args = [
     address(sender.address),
     address(payout.currency.contract),
-    nativeToScVal(payout.amount, { type: "i128" }),
-    xdr.ScVal.scvVec(payout.codes.map((code) => bytes(toBytes32(code)))),
+    nativeToScVal(payout.share, { type: "i128" }),
+    xdr.ScVal.scvVec(entries.map(({ code }) => bytes(toBytes32(code)))),
+    xdr.ScVal.scvVec(entries.map(({ shares }) => u32(shares))),
     nativeToScVal(BigInt(payout.deadline), { type: "u64" }),
     nativeToScVal(payout.note, { type: "string" })
   ];
@@ -435,14 +444,16 @@ export function submitClaim(
   contractId: string,
   id: number,
   recipient: string,
-  proof: ClaimProof
+  proof: AnyProof
 ): Promise<Receipt> {
   const field = (name: string, value: Uint8Array) =>
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(name), val: bytes(value) });
   return call(payer, contractId, "claim", [
     u32(id),
     address(recipient),
-    bytes(proof.nullifier),
+    "nullifiers" in proof
+      ? xdr.ScVal.scvVec(proof.nullifiers.map(bytes))
+      : bytes(proof.nullifier),
     xdr.ScVal.scvMap([field("a", proof.a), field("b", proof.b), field("c", proof.c)])
   ]);
 }
@@ -452,16 +463,30 @@ export function refundPayout(payer: Signer, contractId: string, id: number): Pro
 }
 
 export async function getPayout(contractId: string, id: number): Promise<Payout> {
-  const raw = (await read(contractId, "payout", [u32(id)])) as Omit<
-    Payout,
-    "id" | "root" | "deadline"
-  > & { root: Uint8Array; deadline: bigint };
-  return { ...raw, id, root: fromBytes(raw.root), deadline: Number(raw.deadline) };
+  type Common = Omit<Payout, "id" | "root" | "deadline" | "share" | "shares"> & {
+    root: Uint8Array;
+    deadline: bigint;
+  };
+  // Contracts from before shares paid everyone the same amount, once.
+  type Raw = Common & ({ share: bigint; shares: number } | { amount: bigint });
+  const raw = (await read(contractId, "payout", [u32(id)])) as Raw;
+  const { sender, token, people, claimed, refunded, note } = raw;
+  const [share, shares] = "amount" in raw ? [raw.amount, people] : [raw.share, raw.shares];
+  return {
+    ...{ id, sender, token, share, people, shares, claimed, refunded, note },
+    root: fromBytes(raw.root),
+    deadline: Number(raw.deadline)
+  };
 }
 
-export async function getCodes(contractId: string, id: number): Promise<bigint[]> {
-  const raw = (await read(contractId, "codes", [u32(id)])) as Uint8Array[];
-  return raw.map(fromBytes);
+/** Everyone on a payout's list, with how many shares they have. */
+export async function getEntries(contractId: string, id: number): Promise<Entry[]> {
+  const list = (method: string) => read(contractId, method, [u32(id)]);
+  const [codes, shares] = await Promise.all([
+    list("codes") as Promise<Uint8Array[]>,
+    sameForAll(contractId) ? undefined : (list("shares") as Promise<number[]>)
+  ]);
+  return codes.map((code, i) => ({ code: fromBytes(code), shares: shares?.[i] ?? 1 }));
 }
 
 export async function getLatestId(contractId: string): Promise<number> {

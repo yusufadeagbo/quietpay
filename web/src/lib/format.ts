@@ -1,5 +1,5 @@
 import { currencyOf } from "./assets.ts";
-import { UNIT } from "./chain.ts";
+import { type Payout, UNIT } from "./chain.ts";
 
 /** An amount without trailing zeros, like "1,234.5". */
 export function formatAmount(amount: bigint): string {
@@ -12,6 +12,12 @@ export function formatAmount(amount: bigint): string {
 export function formatMoney(amount: bigint, token: string): string {
   const currency = currencyOf(token);
   return currency ? `${formatAmount(amount)} ${currency.code}` : `${amount} units of ${token}`;
+}
+
+/** Like "1 of 5 claimed", counting people if everyone has one share. */
+export function claimedText(payout: Pick<Payout, "people" | "shares" | "claimed">): string {
+  const { people, shares, claimed } = payout;
+  return `${claimed} of ${shares} ${shares === people ? "" : "shares "}claimed.`;
 }
 
 /** Reads an amount exactly, without rounding. */

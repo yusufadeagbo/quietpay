@@ -1,4 +1,4 @@
-//! The Merkle tree of pay codes, hashed the same way as in the circuit.
+//! The Merkle tree of pay codes and their shares, hashed the same way as in the circuit.
 
 use soroban_sdk::{vec, BytesN, Env, Symbol, Vec, U256};
 
@@ -58,13 +58,15 @@ impl<'a> Hasher<'a> {
     }
 }
 
-/// The root of the tree with `codes` on the left and empty places on the right.
+/// The root of the tree, with each code next to its number of shares at the
+/// bottom, starting on the left, and empty places on the right.
 /// Whole empty branches use hashes worked out in advance.
-pub fn root(env: &Env, codes: &Vec<BytesN<32>>) -> BytesN<32> {
+pub fn root(env: &Env, codes: &Vec<BytesN<32>>, shares: &Vec<u32>) -> BytesN<32> {
     let hasher = Hasher::new(env);
     let mut row = Vec::new(env);
-    for code in codes.iter() {
+    for (code, count) in codes.iter().zip(shares.iter()) {
         row.push_back(U256::from_be_bytes(env, code.as_ref()));
+        row.push_back(U256::from_u32(env, count));
     }
     for empty in &EMPTY {
         let mut next = Vec::new(env);

@@ -52,7 +52,7 @@ async function pay() {
   const result = createPayout(
     signer,
     CONTRACT_ID,
-    { currency: XLM, amount: 1n, codes: [1n, 2n], deadline: 1, note: "" },
+    { currency: XLM, share: 1n, entries: [{ code: 1n, shares: 1 }, { code: 2n, shares: 3 }], deadline: 1, note: "" },
     (sent) => saved.push(sent)
   ).then(
     (receipt) => receipt.hash,
@@ -167,7 +167,7 @@ it("leaves room for other people paying at the same moment", async () => {
   if (envelope.type !== "envelopeTypeTx") throw new Error("unexpected envelope");
   const { ext } = envelope.value.tx;
   if (ext.type !== "sorobanData") throw new Error("no resource data");
-  // Payouts 5 to 9, each with its list of codes.
-  expect(new SorobanDataBuilder(ext.value).getReadWrite()).toHaveLength(10);
+  // Payouts 5 to 9, each with its codes and shares.
+  expect(new SorobanDataBuilder(ext.value).getReadWrite()).toHaveLength(15);
   expect(Number(transaction.fee)).toBeGreaterThan(Number(ext.value.resourceFee));
 });
