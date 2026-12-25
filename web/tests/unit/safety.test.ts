@@ -54,7 +54,7 @@ describe("links", () => {
   });
 
   it("say so when they aren't for this version", () => {
-    for (const hash of ["#/payout/CZZZZZZ-1", "#/payout/", "#/payout/abc", "#/payout/1x"]) {
+    for (const hash of ["#/payout/CZZZZZZ-1", "#/payout/", "#/payout/abc", "#/payout/1x", "#/prove/x"]) {
       expect(parseRoute(hash)).toEqual({ page: "unknown-payout" });
     }
   });

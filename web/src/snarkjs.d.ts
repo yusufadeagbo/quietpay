@@ -11,5 +11,6 @@ declare module "snarkjs" {
       wasm: Uint8Array,
       zkey: Uint8Array
     ): Promise<{ proof: Groth16Proof; publicSignals: string[] }>;
+    verify(key: unknown, publicSignals: string[], proof: Groth16Proof): Promise<boolean>;
   };
 }

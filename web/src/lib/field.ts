@@ -47,7 +47,7 @@ export function payCode(secret: bigint): bigint {
 }
 
 /** Must match `to_field` in the contract. */
-async function hashToField(bytes: Uint8Array): Promise<bigint> {
+export async function sha256ToField(bytes: Uint8Array): Promise<bigint> {
   const copy = new Uint8Array(bytes);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", copy));
   hash[0] &= 0x1f;
@@ -59,7 +59,7 @@ function addressXdr(address: string): Uint8Array {
 }
 
 export function recipientInput(address: string): Promise<bigint> {
-  return hashToField(addressXdr(address));
+  return sha256ToField(addressXdr(address));
 }
 
 /** Must match `payout_input` in the contract. */
@@ -68,7 +68,7 @@ export function payoutInput(contractId: string, payoutId: number): Promise<bigin
   const bytes = new Uint8Array(address.length + 4);
   bytes.set(address);
   new DataView(bytes.buffer).setUint32(address.length, payoutId);
-  return hashToField(bytes);
+  return sha256ToField(bytes);
 }
 
 /** The value that marks one person's claim in one payout as used. */

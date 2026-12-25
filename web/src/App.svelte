@@ -8,12 +8,16 @@
   import Home from "./pages/Home.svelte";
   import Pay from "./pages/Pay.svelte";
   import PayoutPage from "./pages/PayoutPage.svelte";
+  import Prove from "./pages/Prove.svelte";
+  import ReceiptPage from "./pages/ReceiptPage.svelte";
 
   const TITLES = {
     home: "Quietpay",
     pay: "Pay people - Quietpay",
     "get-paid": "Get paid - Quietpay",
     payout: "Payout - Quietpay",
+    prove: "Prove your pay - Quietpay",
+    receipt: "Receipt - Quietpay",
     "unknown-payout": "Payout - Quietpay"
   };
 
@@ -74,6 +78,10 @@
     {#await ready then}
       {#if route.page === "payout"}
         {#key hash}<PayoutPage contract={route.contract} id={route.id} />{/key}
+      {:else if route.page === "prove"}
+        {#key hash}<Prove contract={route.contract} id={route.id} />{/key}
+      {:else if route.page === "receipt"}
+        {#key hash}<ReceiptPage data={route.data} />{/key}
       {:else if route.page === "pay"}
         <Pay />
       {:else if route.page === "get-paid"}
