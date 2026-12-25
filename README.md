@@ -2,6 +2,8 @@
 
 **Pay a group on Stellar without showing who got which wallet.**
 
+![The Quietpay home page. Six people are on the left and six wallets on the right. The lines between them disappear into the pattern printed inside a pay envelope.](docs/home.png)
+
 Stellar payments are public. If you pay ten people, anyone can see their wallets, what else they hold and where they spend it. Quietpay breaks the link between the person and the wallet. Even the payer can't tell which wallet belongs to whom.
 
 It's for people who pay groups: teams paying contractors, grant programmes and hackathons paying winners, and aid organisations whose recipients could be put at risk by a public list.

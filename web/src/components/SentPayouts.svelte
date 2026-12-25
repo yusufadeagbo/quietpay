@@ -11,16 +11,16 @@
 </script>
 
 {#if ids.length}
-  <section class="mt-12">
-    <h2 class="text-xl font-bold">Payouts you made in this browser</h2>
+  <section class="mt-20">
+    <h2>Payouts you made in this browser</h2>
     {#await loading}
-      <p class="text-soft mt-3" role="status">Loading…</p>
+      <p class="text-soft mt-4" role="status">Loading…</p>
     {:then payouts}
-      <ul class="divide-line border-line mt-3 divide-y border-y">
+      <ul class="mt-5 space-y-2">
         {#each payouts as payout (payout.id)}<PayoutRow {payout} action="Open" />{/each}
       </ul>
     {:catch error}
-      <p class="text-bad mt-3" role="alert">{message(error)}</p>
+      <p class="text-bad mt-4" role="alert">{message(error)}</p>
     {/await}
   </section>
 {/if}

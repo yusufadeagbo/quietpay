@@ -3,5 +3,5 @@
 </script>
 
 {#if text}
-  <p role="alert" class="text-bad border-bad/30 mt-4 rounded-md border bg-red-50 px-4 py-3">{text}</p>
+  <p role="alert" class="text-bad mt-5 rounded-lg bg-white px-4 py-3 font-medium shadow-[inset_0_0_0_1.5px_currentColor]">{text}</p>
 {/if}

@@ -2,7 +2,9 @@
   import { StrKey } from "@stellar/stellar-sdk";
 
   import CopyBox from "../components/CopyBox.svelte";
+  import Crowd from "../components/Crowd.svelte";
   import Problem from "../components/Problem.svelte";
+  import Tint from "../components/Tint.svelte";
   import { currencyOf } from "../lib/assets.ts";
   import {
     acceptCurrency,
@@ -24,6 +26,12 @@
 
   let { id }: { id: number } = $props();
 
+  const STEPS = [
+    { doing: "Checking the wallet…", text: "Check the wallet" },
+    { doing: "Making your proof…", text: "Make your proof on this device" },
+    { doing: "Sending it to Stellar…", text: "Send it to Stellar" }
+  ];
+
   let payout = $state<Payout>();
   let codes = $state<bigint[]>([]);
   let alreadyClaimed = $state(false);
@@ -44,6 +52,7 @@
   const validWallet = $derived(
     StrKey.isValidEd25519PublicKey(wallet.trim()) || StrKey.isValidContract(wallet.trim())
   );
+  const step = $derived(STEPS.findIndex(({ doing }) => doing === working));
   const unclaimed = $derived(payout ? payout.people - payout.claimed : 0);
 
   async function load() {
@@ -89,11 +98,11 @@
     });
 
   const claim = () =>
-    run("Checking the wallet…", async () => {
+    run(STEPS[0].doing, async () => {
       if (!payout || secret === undefined) return;
       const recipient = wallet.trim();
       if (currency) await checkRecipient(recipient, currency);
-      working = "Making your proof…";
+      working = STEPS[1].doing;
       const proof = await proveClaim(
         { secret, codes, root: payout.root, contractId: CONTRACT_ID, payoutId: id, recipient },
         {
@@ -101,7 +110,7 @@
           zkey: new URL("circuit/claim.zkey", document.baseURI).href
         }
       );
-      working = "Sending it to Stellar…";
+      working = STEPS[2].doing;
       // A throwaway account pays the fee, so nothing links the claim to you.
       const payer = keypairSigner(await newFundedAccount());
       paidHash = (await submitClaim(payer, CONTRACT_ID, id, recipient, proof)).hash;
@@ -116,88 +125,140 @@
     });
 </script>
 
-<h1 class="text-3xl font-bold break-words">{payout?.note || `Payout ${id}`}</h1>
-
 {#if payout}
-  <p class="mt-3 text-lg" data-testid="status">
-    <strong>{formatMoney(payout.amount, payout.token)}</strong> each for
-    {payout.people} people. {payout.claimed} claimed so far.
-    {closed ? "Closed" : "Closes"} {formatTime(payout.deadline)}.
-  </p>
-
-  {#if !closed}
-    <section class="mt-8">
-      <h2 class="mb-3 text-xl font-bold">Link for the people on the list</h2>
-      <CopyBox value={location.href} label="Claim link" />
-    </section>
-  {/if}
-
-  <section class="sheet mt-8">
-    {#if paidHash}
-      <h2 class="text-ok text-xl font-bold">You've been paid</h2>
-      <p class="mt-2">{formatMoney(payout.amount, payout.token)} went to <code class="text-sm break-all">{wallet.trim()}</code></p>
-      <p class="mt-3">
-        <a class="text-tint font-semibold underline" href={transactionUrl(paidHash)} target="_blank" rel="noreferrer">See the transaction</a>.
-        It shows the wallet and the amount, but not which pay code was used.
+  <div class="grid items-start gap-x-16 gap-y-10 lg:grid-cols-[1fr_27rem] lg:grid-rows-[auto_1fr]">
+    <div>
+      <h1 class="break-words">{payout.note || `Payout ${id}`}</h1>
+      <p class="mt-5 max-w-xl text-lg" data-testid="status">
+        <strong>{formatMoney(payout.amount, payout.token)}</strong> each for {payout.people} people.
+        {payout.claimed} claimed so far. {closed ? "Closed" : "Closes"} {formatTime(payout.deadline)}.
       </p>
-      {#if walletSecret}
-        <p class="mt-5 mb-2 font-semibold">Secret key of your new wallet. Save it to keep access.</p>
-        <CopyBox value={walletSecret} label="Wallet secret key" />
-      {/if}
-    {:else if closed}
-      <h2 class="text-xl font-bold">This payout has closed</h2>
-      {#if refundHash}
-        <p class="text-ok mt-2 font-semibold">
-          The unclaimed money went back to the payer.
-          <a class="underline" href={transactionUrl(refundHash)} target="_blank" rel="noreferrer">See the transaction</a>
+      <div class="mt-6 max-w-xl"><Crowd people={payout.people} claimed={payout.claimed} /></div>
+    </div>
+
+    <section class="relative lg:row-span-2 overflow-hidden rounded-xl {onList && !closed && !broken && currency ? 'bg-copy' : 'bg-white'} p-6 sm:p-8">
+      {#if paidHash}
+        <div class="lift" aria-hidden="true"><Tint /></div>
+        <h2>You've been paid</h2>
+        <p class="figure mt-6 text-5xl">{formatMoney(payout.amount, payout.token)}</p>
+        <p class="mt-5">It went to <code class="text-[0.9375rem] break-all">{wallet.trim()}</code></p>
+        <div class="tear -mx-6 mt-5 sm:-mx-8"><span></span></div>
+        <p class="mt-4">
+          <a class="text-link" href={transactionUrl(paidHash)} target="_blank" rel="noreferrer">See the transaction</a>.
+          It shows the wallet and the amount, but not which pay code was used.
         </p>
-      {:else if payout.refunded || unclaimed === 0}
-        <p class="text-soft mt-2">Nothing is left in it.</p>
+        {#if walletSecret}
+          <h3 class="mt-7">Save your new wallet's secret key</h3>
+          <p class="mt-1 mb-4">You need it to use the money. It isn't stored here.</p>
+          <CopyBox value={walletSecret} label="Wallet secret key" />
+        {/if}
+      {:else if closed}
+        <h2>This payout has closed</h2>
+        {#if refundHash}
+          <p class="text-ok mt-3 font-semibold">The unclaimed money went back to the payer.</p>
+          <p class="mt-2"><a class="text-link" href={transactionUrl(refundHash)} target="_blank" rel="noreferrer">See the transaction</a></p>
+        {:else if payout.refunded || unclaimed === 0}
+          <p class="text-soft mt-3">Nothing is left in it.</p>
+        {:else}
+          <p class="text-soft mt-3">
+            {formatMoney(payout.amount * BigInt(unclaimed), payout.token)} wasn't claimed. Anyone can send it back to the payer.
+          </p>
+          <button class="button mt-6" onclick={refund} disabled={!!working}>{working || "Refund the payer"}</button>
+        {/if}
+      {:else if alreadyClaimed}
+        <h2>You've already claimed this one</h2>
+        <p class="text-soft mt-3">Each person can claim once per payout.</p>
+      {:else if broken}
+        <h2>This payout was set up incorrectly</h2>
+        <p class="text-soft mt-3">
+          Its list doesn't match its lock, so nobody can claim from it. The money goes back to the payer
+          after the deadline.
+        </p>
+      {:else if onList && !currency}
+        <h2>Unknown currency</h2>
+        <p class="text-soft mt-3">
+          This payout doesn't use XLM or Circle's USDC, so it may be worthless or a scam. This app won't claim it.
+        </p>
+      {:else if onList}
+        <h2>You're on the list</h2>
+        <p class="figure mt-6 text-5xl">{formatMoney(payout.amount, payout.token)}</p>
+        <div class="tear -mx-6 mt-6 sm:-mx-8"><span></span></div>
+        <form class="mt-5" onsubmit={(event) => { event.preventDefault(); void claim(); }}>
+          <label class="label" for="wallet">Wallet address</label>
+          <input id="wallet" class="field font-mono text-[0.9375rem]" bind:value={wallet} oninput={() => (walletSecret = "")} autocomplete="off" spellcheck="false" placeholder="G…" disabled={!!working} />
+          {#if wallet.trim() && !validWallet}<p class="text-bad mt-2 font-medium">That isn't a Stellar address.</p>{/if}
+          <p class="mt-3">Use one that isn't connected to you, or the payout won't stay private.</p>
+          {#if step >= 0}
+            <ol class="mt-6 space-y-2" aria-label="Progress">
+              {#each STEPS as { text }, i (text)}
+                <li class="flex items-center gap-3 {i > step ? 'opacity-60' : ''}" aria-current={i === step ? "step" : undefined}>
+                  <span class={["dot", { done: i < step, now: i === step }]} aria-hidden="true"></span>
+                  <span class={i === step ? "font-semibold" : ""}>{text}</span>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+          <button class="button mt-6 w-full" disabled={!validWallet || !!working}>{working || `Claim ${formatMoney(payout.amount, payout.token)}`}</button>
+          {#if !wallet}<button type="button" class="button-quiet mt-2 w-full" onclick={makeWallet} disabled={!!working}>Make me a new wallet</button>{/if}
+        </form>
       {:else}
-        <p class="text-soft mt-2">
-          {formatMoney(payout.amount * BigInt(unclaimed), payout.token)} wasn't claimed. Anyone can send it back to the payer.
+        <h2>This browser's pay code isn't on the list</h2>
+        <p class="text-soft mt-3">
+          If you made your code on another device, open this link there, or
+          <a class="text-link text-ink" href="#/get-paid">bring your key over</a>.
         </p>
-        <button class="button mt-4" onclick={refund} disabled={!!working}>{working || "Refund the payer"}</button>
       {/if}
-    {:else if alreadyClaimed}
-      <h2 class="text-xl font-bold">You've already claimed this one</h2>
-      <p class="text-soft mt-2">Each person can claim once per payout.</p>
-    {:else if broken}
-      <h2 class="text-xl font-bold">This payout was set up incorrectly</h2>
-      <p class="text-soft mt-2">
-        Its list doesn't match its lock, so nobody can claim from it. The money goes back to the payer
-        after the deadline.
-      </p>
-    {:else if onList && !currency}
-      <h2 class="text-xl font-bold">Unknown currency</h2>
-      <p class="text-soft mt-2">
-        This payout doesn't use XLM or Circle's USDC, so it may be worthless or a scam. This app won't claim it.
-      </p>
-    {:else if onList}
-      <h2 class="text-xl font-bold">You're on the list</h2>
-      <p class="text-soft mt-2">
-        Choose where the money goes. Use a wallet that isn't connected to you, or the payout won't stay private.
-      </p>
-      <form class="mt-5" onsubmit={(event) => { event.preventDefault(); void claim(); }}>
-        <label class="label" for="wallet">Wallet address</label>
-        <input id="wallet" class="field font-mono text-sm" bind:value={wallet} oninput={() => (walletSecret = "")} autocomplete="off" spellcheck="false" placeholder="G…" disabled={!!working} />
-        {#if wallet.trim() && !validWallet}<p class="text-bad mt-2">That isn't a Stellar address.</p>{/if}
-        <div class="mt-4 flex flex-wrap gap-3">
-          <button class="button" disabled={!validWallet || !!working}>{working || `Claim ${formatMoney(payout.amount, payout.token)}`}</button>
-          {#if !wallet}<button type="button" class="button-quiet" onclick={makeWallet} disabled={!!working}>Make me a new wallet</button>{/if}
-        </div>
-      </form>
-    {:else}
-      <h2 class="text-xl font-bold">This browser's pay code isn't on the list</h2>
-      <p class="text-soft mt-2">
-        If you made your code on another device, open this link there, or
-        <a class="text-tint font-semibold underline" href="#/get-paid">bring your key over</a>.
-      </p>
+      <Problem text={problem} />
+    </section>
+
+    {#if !closed}
+      <section class="max-w-xl lg:mt-4">
+        <h2>Link for the people on the list</h2>
+        <p class="text-soft mt-2">It isn't secret. Only people on the list can claim.</p>
+        <div class="mt-5 rounded-xl bg-white p-5"><CopyBox value={location.href} label="Claim link" button="Copy link" /></div>
+      </section>
     {/if}
-  </section>
-{:else if !problem}
-  <p class="text-soft mt-3" role="status">Loading…</p>
+  </div>
 {:else}
-  <button class="button-quiet mt-5" onclick={load}>Try again</button>
+  <h1>Payout {id}</h1>
+  {#if problem}
+    <div class="max-w-xl"><Problem text={problem} /></div>
+    <button class="button-quiet mt-5" onclick={load}>Try again</button>
+  {:else}
+    <p class="text-soft mt-5" role="status">Loading…</p>
+  {/if}
 {/if}
-<Problem text={problem} />
+
+<style>
+  /* The envelope's lining lifts off the slip when the money arrives. */
+  .lift {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    animation: lift 1100ms 150ms cubic-bezier(0.7, 0, 0.2, 1) both;
+  }
+  @keyframes lift {
+    to {
+      transform: translateY(-101%);
+    }
+  }
+  .dot {
+    width: 0.75rem;
+    height: 0.75rem;
+    flex: none;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 2px var(--color-ink);
+  }
+  .dot.done {
+    background: var(--color-ink);
+  }
+  .dot.now {
+    animation: beat 900ms ease-in-out infinite alternate;
+  }
+  @keyframes beat {
+    to {
+      background: var(--color-ink);
+    }
+  }
+</style>
