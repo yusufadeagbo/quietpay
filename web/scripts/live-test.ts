@@ -1,6 +1,6 @@
 // The whole flow against the deployed Testnet contract, including the ways
 // someone might try to cheat: npm run test:live
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 
 import { type Currency, USDC, XLM } from "../src/lib/assets.ts";
 import {
@@ -19,12 +19,12 @@ import {
 } from "../src/lib/chain.ts";
 import { CONTRACT_ID } from "../src/lib/deployment.ts";
 import { MAX_PEOPLE, merkleRoot, newSecret, payCode, sortCodes } from "../src/lib/field.ts";
-import { findMyPayouts } from "../src/lib/inbox.ts";
+import { findPayouts } from "../src/lib/inbox.ts";
 import { proveClaim } from "../src/lib/prove.ts";
 import { keypairSigner, type Signer } from "../src/lib/signer.ts";
 
 const file = (name: string) =>
-  fileURLToPath(new URL(`../../circuits/setup/${name}`, import.meta.url));
+  new Uint8Array(readFileSync(new URL(`../../circuits/setup/${name}`, import.meta.url)));
 const files = { wasm: file("claim.wasm"), zkey: file("claim.zkey") };
 const DAY = 86_400;
 const now = () => Math.floor(Date.now() / 1000);
@@ -51,7 +51,6 @@ async function lock(sender: Signer, people: bigint[], currency: Currency, amount
     currency,
     amount,
     codes,
-    root: merkleRoot(codes),
     deadline,
     note: "Live test"
   });
@@ -80,13 +79,16 @@ const amount = 25n * UNIT;
 const deadline = now() + 240;
 const xlm = await lock(sender, people, XLM, amount, deadline);
 check("sender locks 3 x 25 XLM", xlm.payout.people === 3, `payout ${xlm.id}, tx ${xlm.hash}`);
-check("published list matches the root", merkleRoot(xlm.published) === xlm.payout.root);
-const mine = await findMyPayouts(CONTRACT_ID, people[0]);
-check("alice finds it without a link", mine.length === 1 && mine[0].id === xlm.id);
+check("the contract built the right tree", merkleRoot(xlm.published) === xlm.payout.root);
+const { found } = await findPayouts([CONTRACT_ID], [people[0]]);
+check("alice finds it without a link", found.length === 1 && found[0].payout.id === xlm.id);
 
 const proof = await xlm.prove(people[0], alice.publicKey());
 const stolen = submitClaim(relayer, CONTRACT_ID, xlm.id, thief.publicKey(), proof);
 check("a thief can't redirect a copied proof", (await outcome(stolen)) === 106);
+
+const stuck = submitClaim(relayer, CONTRACT_ID, xlm.id, CONTRACT_ID, proof);
+check("money can't be claimed into the contract", (await outcome(stuck)) === 113);
 
 const before = await getBalance(alice.publicKey(), XLM);
 const paid = await submitClaim(relayer, CONTRACT_ID, xlm.id, alice.publicKey(), proof);
@@ -111,7 +113,7 @@ console.log("\nUSDC");
 await topUp(senderKey, USDC, 15n * UNIT);
 const usdc = await lock(sender, people, USDC, 5n * UNIT, now() + DAY);
 check("sender locks 3 x 5 USDC", usdc.payout.token === USDC.contract, `tx ${usdc.hash}`);
-const refused = await outcome(checkRecipient(alice.publicKey(), USDC));
+const refused = await outcome(checkRecipient(alice.publicKey(), USDC, UNIT));
 check("a wallet without USDC is told so", /can't receive USDC/.test(String(refused)));
 const usdcProof = await usdc.prove(people[0], alice.publicKey());
 const early = submitClaim(relayer, CONTRACT_ID, usdc.id, alice.publicKey(), usdcProof);
@@ -123,6 +125,14 @@ check(
   (await getBalance(alice.publicKey(), USDC)) === 5n * UNIT,
   `tx ${usdcPaid.hash}`
 );
+
+console.log("\nFive people paying at the same moment");
+const crowded = await Promise.allSettled(
+  keys.map((key) => lock(keypairSigner(key), people, XLM, UNIT, now() + DAY))
+);
+const made = crowded.flatMap((it) => (it.status === "fulfilled" ? [it.value.id] : []));
+check("all of them succeed", new Set(made).size === keys.length, `payouts ${made.join(", ")}`);
+for (const it of crowded) if (it.status === "rejected") console.log(`      ${it.reason}`);
 
 console.log(`\n${MAX_PEOPLE} people`);
 const crowd = Array.from({ length: MAX_PEOPLE }, newSecret);

@@ -1,19 +1,45 @@
 <script lang="ts">
+  import { tick } from "svelte";
+
+  import { syncClock } from "./lib/chain.ts";
+  import { parseRoute } from "./lib/route.ts";
+  import { read, storageWorks, write } from "./lib/storage.ts";
   import GetPaid from "./pages/GetPaid.svelte";
   import Home from "./pages/Home.svelte";
   import Pay from "./pages/Pay.svelte";
   import PayoutPage from "./pages/PayoutPage.svelte";
 
+  const TITLES = {
+    home: "Quietpay",
+    pay: "Pay people - Quietpay",
+    "get-paid": "Get paid - Quietpay",
+    payout: "Payout - Quietpay",
+    "unknown-payout": "Payout - Quietpay"
+  };
+
   let hash = $state(location.hash);
-  const payoutId = $derived(Number(/^#\/payout\/(\d{1,9})$/.exec(hash)?.[1] ?? 0));
+  const route = $derived(parseRoute(hash));
+  let main: HTMLElement;
+
+  // Tries saving something, to find out early whether the browser allows it.
+  write("quietpay.check", "1");
+  const saving = read("quietpay.check") === "1" && storageWorks();
+  const ready = syncClock();
   const LINKS = [
     { href: "#/pay", text: "Pay people" },
     { href: "#/get-paid", text: "Get paid" }
   ];
 
-  function navigated() {
+  $effect(() => {
+    document.title = TITLES[route.page];
+  });
+
+  async function navigated() {
     hash = location.hash;
     window.scrollTo(0, 0);
+    // Tells screen readers that the page changed.
+    await tick();
+    main.focus({ preventScroll: true });
   }
 </script>
 
@@ -34,15 +60,32 @@
   </nav>
 </header>
 
-<main class="mx-auto max-w-6xl px-4 pt-6 pb-24 sm:px-8 sm:pt-10">
-  {#if payoutId}
-    {#key payoutId}<PayoutPage id={payoutId} />{/key}
-  {:else if hash === "#/pay"}
-    <Pay />
-  {:else if hash === "#/get-paid"}
-    <GetPaid />
-  {:else}
+<main bind:this={main} tabindex="-1" class="mx-auto max-w-6xl px-4 pt-6 pb-24 outline-none sm:px-8 sm:pt-10">
+  {#if !saving}
+    <p class="bg-copy mb-8 rounded-xl px-5 py-4" role="alert">
+      <strong>This browser isn't saving anything.</strong> You may be in a private window. Copy any keys shown
+      here before you close the page, or you'll lose them.
+    </p>
+  {/if}
+  {#if route.page === "home"}
     <Home />
+  {:else}
+    <!-- Deadlines depend on knowing the right time. -->
+    {#await ready then}
+      {#if route.page === "payout"}
+        {#key hash}<PayoutPage contract={route.contract} id={route.id} />{/key}
+      {:else if route.page === "pay"}
+        <Pay />
+      {:else if route.page === "get-paid"}
+        <GetPaid />
+      {:else}
+        <h1>This link doesn't work here</h1>
+        <p class="text-soft mt-4 max-w-xl text-lg">
+          It's incomplete, or it's for a version of Quietpay that this site no longer supports. Ask the
+          payer for the link again.
+        </p>
+      {/if}
+    {/await}
   {/if}
 </main>
 

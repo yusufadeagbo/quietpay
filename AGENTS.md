@@ -22,10 +22,15 @@ No environment variables or keys are needed. The tests create their own Testnet 
 - `web/src/lib/prove.ts`: makes a proof
 - `web/src/lib/chain.ts`: everything that talks to Stellar
 - `web/src/lib/signer.ts`: the test account and Freighter
+- `web/src/lib/store.ts`: everything kept in the browser. Save before sending, never after
+- `web/src/lib/route.ts`: links, and the earlier contracts the app still works with
 
 ## These must match
 
 - `payoutInput` and `recipientInput` in `field.ts`, and `payout_input` and `to_field` in the contract
 - The error numbers in `chain.ts`, and `Error` in the contract
 - `DEPTH` in `field.ts`, `Claim(8)` in the circuit, and `MAX_PEOPLE` in the contract
+- After `npm run deploy`, add the previous address to `EARLIER_CONTRACTS` in `route.ts`, or its payouts can't be claimed in the app
+- `CIRCUIT_HASHES` in `circuit.ts`, and the files in `circuits/setup`
+- `contract/src/poseidon_constants.rs` is generated. Run `npm run poseidon`
 - `contract/src/fixtures.rs` is generated. Run `npm run fixtures` after changing the circuit or its setup

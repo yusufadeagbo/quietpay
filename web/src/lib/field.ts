@@ -148,6 +148,10 @@ export function formatPayCode(code: bigint): string {
 /** Reads a pay code, or explains what is wrong with it. */
 export function parsePayCode(text: string): bigint {
   const value = text.trim().toLowerCase();
+  // The likeliest accident, and a costly one to miss.
+  if (value.startsWith("qps1")) {
+    throw new Error("This is someone's secret key, not their pay code. Tell them to make a new one.");
+  }
   if (!/^qp1[0-9a-f]{70}$/.test(value)) {
     throw new Error("Not a pay code. They start with qp1 and are 73 characters long.");
   }

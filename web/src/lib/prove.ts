@@ -1,5 +1,6 @@
 import type { Groth16Proof } from "snarkjs";
 
+import type { CircuitFiles } from "./circuit.ts";
 import {
   joinBytes32,
   merklePath,
@@ -15,12 +16,6 @@ export interface ClaimProof {
   a: Uint8Array;
   b: Uint8Array;
   c: Uint8Array;
-}
-
-/** Where snarkjs reads the circuit files: a URL in browsers, a path in Node. */
-export interface CircuitFiles {
-  wasm: string;
-  zkey: string;
 }
 
 export interface ClaimRequest {
@@ -58,18 +53,19 @@ export async function proveClaim(
   const payout = await payoutInput(contractId, payoutId);
   const nullifier = nullifierFor(secret, payout);
   const { groth16 } = await import("snarkjs");
-  const { proof } = await groth16.fullProve(
-    {
-      secret: secret.toString(),
-      siblings: path.siblings.map(String),
-      sides: path.sides.map(String),
-      root: path.root.toString(),
-      nullifier: nullifier.toString(),
-      payout: payout.toString(),
-      recipient: (await recipientInput(recipient)).toString()
-    },
-    files.wasm,
-    files.zkey
-  );
+  const input = {
+    secret: secret.toString(),
+    siblings: path.siblings.map(String),
+    sides: path.sides.map(String),
+    root: path.root.toString(),
+    nullifier: nullifier.toString(),
+    payout: payout.toString(),
+    recipient: (await recipientInput(recipient)).toString()
+  };
+  const { proof } = await groth16.fullProve(input, files.wasm, files.zkey).catch(() => {
+    throw new Error(
+      "This device couldn't make the proof. Close other tabs and try again, or use another device."
+    );
+  });
   return { nullifier: toBytes32(nullifier), ...encodeProof(proof) };
 }

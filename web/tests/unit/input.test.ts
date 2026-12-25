@@ -18,6 +18,17 @@ describe("pay list", () => {
     expect(codes[0] < codes[1] && codes[1] < codes[2]).toBe(true);
   });
 
+  it("reads codes out of spreadsheets and chats", () => {
+    const text = `Name,Code\r\nAmara,"${code(1n)}"\r\nDiego;${code(2n).toUpperCase()}\rMei: ${code(3n)} thanks!\n${code(4n)} ${code(5n)}`;
+    const { codes, problems } = readPayList(text);
+    expect(codes).toHaveLength(5);
+    expect(problems).toEqual([expect.stringMatching(/^Line 1: Not a pay code/)]);
+  });
+
+  it("warns when someone sent their secret key", () => {
+    expect(readPayList(`${formatSecret(5n)}`).problems[0]).toMatch(/secret key, not their pay code/);
+  });
+
   it("says which lines are wrong", () => {
     const { problems } = readPayList(`${code(1n)}\noops\n${code(1n)}`);
     expect(problems[0]).toMatch(/^Line 2: Not a pay code/);

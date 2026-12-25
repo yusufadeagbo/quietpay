@@ -2,7 +2,9 @@ import { expect, type Page, test } from "@playwright/test";
 import { Networks } from "@stellar/stellar-sdk";
 
 import { newFundedAccount } from "../../src/lib/chain.ts";
+import { CONTRACT_ID } from "../../src/lib/deployment.ts";
 import { formatPayCode, newSecret, payCode } from "../../src/lib/field.ts";
+import { payoutPath } from "../../src/lib/route.ts";
 import { installFreighter } from "./freighter.ts";
 
 const SLOW = { timeout: 120_000 };
@@ -125,6 +127,6 @@ test("a key can be moved to another browser", async ({ page, browser, baseURL })
 });
 
 test("bad payout links say what's wrong", async ({ page }) => {
-  await page.goto("./#/payout/999999999");
+  await page.goto(`./${payoutPath(CONTRACT_ID, 999_999_999)}`);
   await expect(page.getByRole("alert")).toContainText("no payout with this number", SLOW);
 });

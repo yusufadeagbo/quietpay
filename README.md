@@ -39,18 +39,18 @@ To try it as two people, open **Get paid** in a private window, copy the code an
 
 ## On Testnet
 
-Contract: [`CBPOCSU37USYJGYFK55OI7YMQCTU6XLYUXAUERO5JXC4OBR6BACPQ4VI`](https://stellar.expert/explorer/testnet/contract/CBPOCSU37USYJGYFK55OI7YMQCTU6XLYUXAUERO5JXC4OBR6BACPQ4VI)
+Contract: [`CBK3TL5BQL3XTQNYKHG64LPUHZE2IWOHGNP6G6CVA4OCMVTRJAWPRYIN`](https://stellar.expert/explorer/testnet/contract/CBK3TL5BQL3XTQNYKHG64LPUHZE2IWOHGNP6G6CVA4OCMVTRJAWPRYIN)
 
 | Step | Transaction |
 |---|---|
-| Lock 75 XLM for three people | [`125bcce3…`](https://stellar.expert/explorer/testnet/tx/125bcce35474d71ea8d20b1ebd42653afe0d48449250f68ddc756e27e92031a1) |
-| First claim, fee paid by an unrelated account | [`964ca90b…`](https://stellar.expert/explorer/testnet/tx/964ca90b0599a90171f93c10c48a807a6503bf412be1067a0bae43043fcf5ba5) |
-| Second claim | [`ffbe4ef8…`](https://stellar.expert/explorer/testnet/tx/ffbe4ef8fe878795d6411a96415a22d6b0821c81a6efb84a8db9f947461d5da3) |
-| Unclaimed 25 XLM refunded after the deadline | [`a9873fbd…`](https://stellar.expert/explorer/testnet/tx/a9873fbdb2a92799ad08bb155effccdea6b7cc63e0af3494f1d8125a55ca3bd1) |
-| Lock 15 USDC for three people | [`904574bb…`](https://stellar.expert/explorer/testnet/tx/904574bbf6d2b8326a6590ec25af0136b759df8c64308df7d733745f518d2ae1) |
-| Claim in USDC | [`d47a5003…`](https://stellar.expert/explorer/testnet/tx/d47a500328d11d93e7743ad7aeb9523df223e990073f36805b6a252b2de40488) |
-| Lock money for 256 people | [`2a9c9773…`](https://stellar.expert/explorer/testnet/tx/2a9c97730efd76ab39bb3a740560437e2806e7673607c01e38ae2b32282e6b14) |
-| Claim from that list | [`fd159e11…`](https://stellar.expert/explorer/testnet/tx/fd159e11b6683927a2f6a8d2dae5c9149f6ccb89ca61a8f388f6b22382126650) |
+| Lock 75 XLM for three people | [`3c74dc7c…`](https://stellar.expert/explorer/testnet/tx/3c74dc7c6d0f678e00a746da00931104735e0faca368dafca0337e233f9c2d93) |
+| First claim, fee paid by an unrelated account | [`59c5437e…`](https://stellar.expert/explorer/testnet/tx/59c5437ea944b78497f35ade3ca927384b4057fe0366f1becd89dffccccb8fb7) |
+| Second claim | [`359cc0d7…`](https://stellar.expert/explorer/testnet/tx/359cc0d7fb942eeeaee4e71d051a631ff7e7c85116e33eee96d1951affb21e68) |
+| Unclaimed 25 XLM refunded after the deadline | [`2a74ff79…`](https://stellar.expert/explorer/testnet/tx/2a74ff79c918ea3084ec13abb036624220eeedb2b257274a1126ce04dfd0a2ef) |
+| Lock 15 USDC for three people | [`4e2c7b20…`](https://stellar.expert/explorer/testnet/tx/4e2c7b2007ee269ff55feb10a30400f5f3fb1bee0e90d8d0995117ddd8ec6280) |
+| Claim in USDC | [`e86e838b…`](https://stellar.expert/explorer/testnet/tx/e86e838b0360be11720947a8db79142e218a6e4e97eeecc8eaa061de0c14196d) |
+| Lock money for 256 people | [`1ef5089d…`](https://stellar.expert/explorer/testnet/tx/1ef5089d25c16fa8cfb01cbd2bcf48a6ab93378d65683aa8ff3bdb231214d6f1) |
+| Claim from that list | [`e9b1d35f…`](https://stellar.expert/explorer/testnet/tx/e9b1d35f6d9d3b9a24788d441214e9a71ce97d694a5e1eb1553beae6652d22d1) |
 
 Repeat all of it, including the attempts to cheat, with `npm run test:live` in `web/`. It takes about six minutes, because it waits for a deadline to pass.
 
@@ -63,8 +63,11 @@ Repeat all of it, including the attempts to cheat, with `npm run test:live` in `
 | Altering a used proof so it looks new | Rejected. The contract remembers the marker, not the proof |
 | Using a proof in another payout or contract | Rejected. The proof covers both |
 | A payout in a worthless token, made to look real | The app hides it, and only claims XLM and Circle's USDC |
+| Setting up a payout nobody can claim | Not possible. The contract builds the list's Merkle tree itself |
 | The payer taking the money back early | Not possible before the deadline |
 | Someone changing the contract | Not possible. It has no admin and can't be upgraded |
+
+[When things go wrong](docs/when-things-go-wrong.md) covers lost connections, closed tabs, wrong clocks and more, with the test for each one.
 
 ## What it doesn't hide
 
@@ -79,7 +82,6 @@ Repeat all of it, including the attempts to cheat, with `npm run test:live` in `
 - **Freighter is only tested with a stand-in.** The browser tests answer the same messages as the extension and sign real transactions, but nobody has recorded a run with the extension itself. Other wallets aren't supported.
 - **Claim fees are free only on Testnet**, where the app creates a throwaway account to pay them. On Mainnet, someone would have to run a small service that submits claims. The contract already allows that, because anyone can submit a claim without being able to change it.
 - **Losing your key means losing unclaimed money.** The app offers a backup key, but there is no recovery without it.
-- **"Waiting for you" looks at the 40 newest payouts.** Older ones need their link.
 
 ## How it's built
 
@@ -97,7 +99,9 @@ marker    = Poseidon(secret, payout)
 recipient = the wallet to pay
 ```
 
-The contract verifies the proof with Stellar's built-in BN254 functions, records the marker and sends the money, all in one transaction. The payout value covers the contract's address and the payout number.
+When a payout is made, the contract builds the Merkle tree with Stellar's built-in Poseidon function, so a payout that exists can always be claimed. For 256 people that takes about two thirds of what one transaction may use.
+
+For a claim, it verifies the proof with Stellar's built-in BN254 functions, records the marker and sends the money, all in one transaction. The payout value covers the contract's address and the payout number.
 
 ## Tests
 
