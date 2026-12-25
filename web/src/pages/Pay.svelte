@@ -9,7 +9,15 @@
   import { CONTRACT_ID } from "../lib/deployment.ts";
   import { formatPayCode, newSecret, payCode } from "../lib/field.ts";
   import { formatAmount, formatTime, message, parseAmount } from "../lib/format.ts";
-  import { readPayList } from "../lib/pay-list.ts";
+  import {
+    groupByAmount,
+    MOST_SHARES,
+    readAmounts,
+    readPayList,
+    roundingFor,
+    roundList,
+    split
+  } from "../lib/pay-list.ts";
   import { payoutPath } from "../lib/route.ts";
   import { connectFreighter, keypairSigner, type Signer } from "../lib/signer.ts";
   import {
@@ -33,6 +41,8 @@
   let listText = $state("");
   let note = $state("");
   let amountText = $state("25");
+  /** Whether each line has its own amount. */
+  let mixed = $state(false);
   let currencyCode = $state(XLM.code);
   let duration = $state(7 * 24 * HOUR);
   /** The connected wallet, or undefined to pay from the test account. */
@@ -44,20 +54,33 @@
   let pendingShown = $state(0);
 
   const currency = $derived(CURRENCIES.find((item) => item.code === currencyCode) ?? XLM);
-  const list = $derived(readPayList(listText));
   const amount = $derived(parseAmount(amountText));
-  const total = $derived(amount && amount * BigInt(list.codes.length));
+  const list = $derived.by(() => {
+    if (mixed) return readAmounts(listText);
+    const { codes, problems } = readPayList(listText);
+    return { problems, pay: amount ? codes.map((code) => ({ code, amount })) : [] };
+  });
+  const people = $derived(list.pay.length);
+  const groups = $derived(groupByAmount(list.pay));
+  const parts = $derived(split(list.pay));
+  const step = $derived(mixed && people > 0 && !parts ? roundingFor(list.pay) : undefined);
+  const total = $derived(list.pay.reduce((sum, it) => sum + it.amount, 0n));
   const noteTooLong = $derived(new TextEncoder().encode(note.trim()).length > MAX_NOTE_BYTES);
   const ready = $derived(
-    list.codes.length >= 2 && !list.problems.length && amount !== undefined && !noteTooLong
+    people >= 2 && !list.problems.length && parts !== undefined && !noteTooLong
   );
 
   const closes = $derived(formatTime(now() + duration));
 
   /** This browser's own code plus four nobody can claim, to try it out alone. */
   function useExample() {
-    const others = Array.from({ length: 4 }, newSecret);
-    listText = [loadOrCreateSecret(), ...others].map((s) => formatPayCode(payCode(s))).join("\n");
+    const amounts = [500, 100, 200, 300, 300];
+    listText = amounts
+      .map((it, i) => {
+        const code = formatPayCode(payCode(i === 0 ? loadOrCreateSecret() : newSecret()));
+        return mixed ? `${code} ${it}` : code;
+      })
+      .join("\n");
     note ||= "Example payout";
   }
 
@@ -92,14 +115,14 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!ready || amount === undefined || total === undefined || working) return;
+    if (!ready || !parts || working) return;
     if (pendingPayment()) {
       // Sent from another tab.
       unsettled = true;
       pendingShown++;
       return;
     }
-    const summary = `${formatAmount(total)} ${currency.code} for ${list.codes.length} people`;
+    const summary = `${formatAmount(total)} ${currency.code} for ${people} people`;
     problem = "";
     working = "Checking the account…";
     try {
@@ -110,8 +133,7 @@
         CONTRACT_ID,
         {
           currency,
-          amount,
-          codes: list.codes,
+          ...parts,
           deadline: Math.floor(now()) + duration,
           note: note.trim()
         },
@@ -140,33 +162,53 @@
 
 <form class="mt-8 grid items-start gap-x-16 gap-y-10 sm:mt-12 lg:grid-cols-[1fr_24rem]" onsubmit={submit}>
   <div class="space-y-9">
+    <fieldset>
+      <legend class="label">What people get</legend>
+      <div class="choice">
+        <label><input type="radio" name="mixed" bind:group={mixed} value={false} />The same amount</label>
+        <label><input type="radio" name="mixed" bind:group={mixed} value={true} />Different amounts</label>
+      </div>
+    </fieldset>
+
     <div>
       <div class="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
-        <label class="font-semibold" for="codes">Pay codes, one per line</label>
+        <label class="font-semibold" for="codes">{mixed ? "Pay codes and amounts, one person per line" : "Pay codes, one per line"}</label>
         <button type="button" class="text-link min-h-11" onclick={useExample}>Try it with an example list</button>
       </div>
-      <textarea id="codes" class="field font-mono text-[0.8125rem] leading-7" rows="8" bind:value={listText} spellcheck="false" placeholder="Paste the codes people sent you. Each one starts with qp1. Names next to them are fine, and stay on this device."></textarea>
+      <textarea id="codes" class="field font-mono text-[0.8125rem] leading-7" rows="8" bind:value={listText} spellcheck="false" placeholder={mixed
+        ? "Paste each code with an amount next to it, like qp1… 1200. Names are fine, and stay on this device."
+        : "Paste the codes people sent you. Each one starts with qp1. Names next to them are fine, and stay on this device."}></textarea>
       {#if list.problems.length}
         <ul class="text-bad mt-3 space-y-1 font-medium" role="alert">
           {#each list.problems.slice(0, 5) as item (item)}<li>{item}</li>{/each}
           {#if list.problems.length > 5}<li>And {list.problems.length - 5} more.</li>{/if}
         </ul>
       {/if}
+      {#if step !== undefined && !list.problems.length}
+        <div class="mt-4 max-w-xl" role="alert">
+          <p>
+            <strong>These amounts are too uneven to hide.</strong> Everyone is paid in equal shares, and these would
+            need more than {MOST_SHARES} for one person. Round them to the nearest {formatAmount(step)} {currency.code}, or
+            change them yourself.
+          </p>
+          <button type="button" class="button-quiet mt-3" onclick={() => (listText = roundList(listText, step))}>Round to the nearest {formatAmount(step)}</button>
+        </div>
+      {/if}
     </div>
 
     <div class="grid gap-x-6 gap-y-9 sm:grid-cols-[1.4fr_1fr]">
       <div>
-        <label class="label" for="amount">Amount for each person</label>
+        <label class="label" for={mixed ? "currency" : "amount"}>{mixed ? "Currency" : "Amount for each person"}</label>
         <div class="flex gap-2">
-          <input id="amount" class="field min-w-0 text-lg font-semibold tabular-nums" inputmode="decimal" bind:value={amountText} autocomplete="off" />
-          <select class="field w-28 shrink-0 font-semibold" aria-label="Currency" bind:value={currencyCode}>
+          {#if !mixed}
+            <input id="amount" class="field min-w-0 text-lg font-semibold tabular-nums" inputmode="decimal" bind:value={amountText} autocomplete="off" />
+          {/if}
+          <select id="currency" class="field w-28 shrink-0 font-semibold" aria-label="Currency" bind:value={currencyCode}>
             {#each CURRENCIES as item (item.code)}<option>{item.code}</option>{/each}
           </select>
         </div>
-        {#if amount === undefined}
+        {#if !mixed && amount === undefined}
           <p class="text-bad mt-3 font-medium">Enter an amount above zero, like 25 or 0.5.</p>
-        {:else}
-          <p class="text-soft mt-3">Everyone gets the same. Different amounts would show who is who.</p>
         {/if}
       </div>
       <div>
@@ -189,20 +231,36 @@
     <div class="overflow-hidden rounded-b-xl bg-white px-6 pb-6">
       <h2 class="min-h-[1.2em] pt-6 text-xl break-words">{note.trim() || "Your payout"}</h2>
       <p class="figure mt-6 text-[clamp(2.25rem,1.6rem+2vw,3rem)] break-words" aria-hidden="true">
-        {total ? formatAmount(total) : "0"}<span class="ml-2 text-xl tracking-normal">{currency.code}</span>
+        {formatAmount(total)}<span class="ml-2 text-xl tracking-normal">{currency.code}</span>
       </p>
       <p class="text-soft mt-3" data-testid="summary">
-        {#if ready && total}
-          {formatAmount(total)} {currency.code} in total for {list.codes.length} people
-        {:else if list.codes.length === 1}
+        {#if ready}
+          {formatAmount(total)} {currency.code} in total for {people} people
+        {:else if people === 1}
           Add at least one more person. A list of one hides nothing.
         {:else}
           Add at least two pay codes
         {/if}
       </p>
-      {#if list.codes.length > 1}
-        <div class="mt-5"><Crowd people={Math.min(list.codes.length, 256)} claimed={256} /></div>
-        <p class="text-soft mt-2 text-[0.9375rem]">Anyone guessing whose wallet is whose has a 1&nbsp;in&nbsp;{list.codes.length} chance.</p>
+      {#if people > 1 && groups.length === 1}
+        <div class="mt-5"><Crowd total={people} filled={people} /></div>
+        <p class="text-soft mt-2 text-[0.9375rem]">Anyone guessing whose wallet is whose has a 1&nbsp;in&nbsp;{people} chance.</p>
+      {:else if people > 1}
+        <ul class="mt-5 space-y-1.5" aria-label="Amounts">
+          {#each groups.slice(0, 6) as group (group.amount)}
+            <li class="flex justify-between gap-4">
+              <span class="text-soft">{group.people} {group.people === 1 ? "person" : "people"}</span>
+              <span class="font-semibold">{formatAmount(group.amount)}</span>
+            </li>
+          {/each}
+          {#if groups.length > 6}<li class="text-soft">And {groups.length - 6} more amounts</li>{/if}
+        </ul>
+        {#if parts}
+          <p class="text-soft mt-4 text-[0.9375rem]">
+            Paid in equal shares of {formatAmount(parts.share)}&nbsp;{currency.code}, so a payment doesn't have to show
+            what someone earns. The amounts are public, but without names.
+          </p>
+        {/if}
       {/if}
 
       <div class="tear -mx-6 mt-5"><span></span></div>

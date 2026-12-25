@@ -42,7 +42,7 @@
         <p class="figure bg-tint relative ml-5 rounded-md px-3 py-2 text-2xl">1,500 USDC</p>
       </div>
       <h3 class="mt-5">2. You lock the money for the list</h3>
-      <p class="text-soft mt-1.5">The same amount each, held by a contract that nobody can change, not even us.</p>
+      <p class="text-soft mt-1.5">Held by a contract that nobody can change, not even us.</p>
     </li>
     <li>
       <div class="bg-copy flex h-28 items-center justify-between rounded-lg px-5"><p class="figure text-2xl">250 USDC</p><p class="font-semibold">Claimed</p></div>

@@ -30,7 +30,7 @@
   $effect(() => void check());
 </script>
 
-{#snippet genuine(receipt: Receipt, payout: Payout, old: boolean)}
+{#snippet genuine(receipt: Receipt, payout: Payout, old: boolean, crowd: number)}
   <h1>This receipt is genuine</h1>
   <p class="text-soft mt-4 max-w-2xl text-lg">Your browser just checked it against Stellar's public record.</p>
 
@@ -38,13 +38,17 @@
     <section class="bg-copy relative overflow-hidden rounded-xl p-6 sm:p-8" aria-label="Receipt">
       <div class="lift" aria-hidden="true"><Tint /></div>
       <h2 class="break-words">{payoutTitle(payout)}</h2>
-      <p class="figure mt-6 text-5xl">{formatMoney(payout.amount, payout.token)}</p>
-      <p class="mt-5">The person who gave you this is <strong>one of the {payout.people} people</strong> on the list for this payout.</p>
+      {#if payout.shares !== payout.people}<p class="mt-6 font-semibold">At least</p>{/if}
+      <p class="figure {payout.shares === payout.people ? 'mt-6' : 'mt-2'} text-5xl">{formatMoney(payout.share * BigInt(receipt.shares), payout.token)}</p>
+      <p class="mt-5">
+        The payer set this aside for the person who gave you this. They're
+        <strong>{crowd === 1 ? "the only person" : `one of ${crowd} people`}</strong> on the list with {payout.shares === payout.people ? "it" : "that much"}.
+      </p>
       <div class="tear -mx-6 mt-5 sm:-mx-8"><span></span></div>
       <dl class="mt-4 space-y-3">
         <div class="flex justify-between gap-6"><dt>Made for</dt><dd class="text-right font-semibold break-words" data-testid="audience">{receipt.audience}</dd></div>
         <div class="flex justify-between gap-6"><dt>Made on</dt><dd class="text-right font-semibold">{formatDate(receipt.made)}</dd></div>
-        <div class="flex justify-between gap-6"><dt>Claimed so far</dt><dd class="text-right font-semibold">{payout.claimed} of {payout.people}</dd></div>
+        <div class="flex justify-between gap-6"><dt>Claimed so far</dt><dd class="text-right font-semibold">{payout.claimed} of {payout.shares}{payout.shares === payout.people ? "" : " shares"}</dd></div>
         <div><dt>Paid by</dt><dd class="font-mono text-[0.9375rem] break-all">{payout.sender}</dd></div>
       </dl>
       <p class="mt-5"><a class="text-link" href={payoutPath(receipt.contract, receipt.payoutId)}>See the payout</a></p>
@@ -81,7 +85,7 @@
     Part of the link may be missing. Ask for it again, and open the whole link.
   </p>
 {:else if verdict?.state === "genuine"}
-  {@render genuine(receipt, verdict.payout, verdict.old)}
+  {@render genuine(receipt, verdict.payout, verdict.old, verdict.crowd)}
 {:else if verdict}
   <h1>Don't trust this receipt</h1>
   <p class="mt-4 max-w-xl text-lg">{verdict.reason}</p>

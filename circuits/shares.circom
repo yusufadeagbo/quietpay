@@ -34,9 +34,10 @@ template Shares(depth, batch, bits) {
     signal input payout;
     signal input recipient;
     signal input take;
-    // 1 if the shares must be counted from the first one. Receipts need that, so
-    // one person can't look like several. Claims leave it 0.
-    signal input fromFirst;
+    // 0 for a claim. 1 for a receipt, which can cover any number of shares but
+    // shows only the first one's value. That makes it the same every time, so
+    // one person can't look like several.
+    signal input receipt;
     // One per share taken, then zeros.
     signal input nullifiers[batch];
 
@@ -71,12 +72,14 @@ template Shares(depth, batch, bits) {
     component restBits = Num2Bits(bits);
     restBits.in <== shares - start - take;
 
-    fromFirst * start === 0;
+    receipt * (1 - receipt) === 0;
+    receipt * start === 0;
 
     // One value per share. It stops a second claim, and can't be linked to the
     // pay code or to the same person's other shares.
     component spent[batch];
     component taken[batch];
+    signal shown[batch];
     for (var i = 0; i < batch; i++) {
         spent[i] = Poseidon(3);
         spent[i].inputs[0] <== secret;
@@ -85,11 +88,12 @@ template Shares(depth, batch, bits) {
         taken[i] = LessThan(bits);
         taken[i].in[0] <== i;
         taken[i].in[1] <== take;
-        nullifiers[i] === taken[i].out * spent[i].out;
+        shown[i] <== i == 0 ? taken[i].out : taken[i].out * (1 - receipt);
+        nullifiers[i] === shown[i] * spent[i].out;
     }
 
     // Ties the proof to one wallet, so whoever submits it can't redirect it.
     signal recipientSquare <== recipient * recipient;
 }
 
-component main {public [root, payout, recipient, take, fromFirst, nullifiers]} = Shares(7, 8, 10);
+component main {public [root, payout, recipient, take, receipt, nullifiers]} = Shares(7, 8, 10);

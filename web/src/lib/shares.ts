@@ -10,7 +10,7 @@ import {
   toBytes32
 } from "./field.ts";
 import type { CircuitFiles } from "./circuit.ts";
-import { type ClaimProof, encodeProof } from "./prove.ts";
+import { type Proof, runCircuit, type SharesProof } from "./prove.ts";
 
 /**
  * People are paid different amounts in equal shares. Someone owed 3,200 gets 32
@@ -49,10 +49,6 @@ export function entryPath(entries: Entry[], code: bigint): MerklePath | undefine
 export const shareNullifier = (secret: bigint, payout: bigint, index: number) =>
   poseidon3([secret, payout, BigInt(index)]);
 
-export interface SharesProof extends Omit<ClaimProof, "nullifier"> {
-  nullifiers: Uint8Array[];
-}
-
 export interface SharesRequest {
   secret: bigint;
   entries: Entry[];
@@ -87,25 +83,48 @@ export async function proveShares(
   const nullifiers = Array.from({ length: take }, (_, i) =>
     shareNullifier(secret, payout, start + i)
   );
-  const { groth16 } = await import("snarkjs");
-  const { proof } = await groth16.fullProve(
+  const proof = await proveSharesInputs(
+    { secret, shares, path, payout, recipient, start, take, receipt: false, nullifiers },
+    files
+  );
+  return { nullifiers: nullifiers.map(toBytes32), ...proof };
+}
+
+export interface SharesInputs {
+  secret: bigint;
+  shares: number;
+  path: MerklePath;
+  payout: bigint;
+  recipient: bigint;
+  start: number;
+  take: number;
+  receipt: boolean;
+  nullifiers: bigint[];
+}
+
+/** The nullifiers as the circuit takes them, with zeros in the unused places. */
+export const padNullifiers = (nullifiers: bigint[]) =>
+  Array.from({ length: MAX_TAKE }, (_, i) => String(nullifiers[i] ?? 0n));
+
+/** Claims and receipts give `payout` and `recipient` different meanings. */
+export function proveSharesInputs(inputs: SharesInputs, files: CircuitFiles): Promise<Proof> {
+  const { path } = inputs;
+  return runCircuit(
     {
-      secret: secret.toString(),
-      shares: String(shares),
-      start: String(start),
+      secret: String(inputs.secret),
+      shares: String(inputs.shares),
+      start: String(inputs.start),
       siblings: path.siblings.map(String),
       sides: path.sides.map(String),
-      root: path.root.toString(),
-      payout: payout.toString(),
-      recipient: recipient.toString(),
-      take: String(take),
-      fromFirst: "0",
-      nullifiers: Array.from({ length: MAX_TAKE }, (_, i) => String(nullifiers[i] ?? 0n))
+      root: String(path.root),
+      payout: String(inputs.payout),
+      recipient: String(inputs.recipient),
+      take: String(inputs.take),
+      receipt: inputs.receipt ? "1" : "0",
+      nullifiers: padNullifiers(inputs.nullifiers)
     },
-    files.wasm,
-    files.zkey
+    files
   );
-  return { nullifiers: nullifiers.map(toBytes32), ...encodeProof(proof) };
 }
 
 /**

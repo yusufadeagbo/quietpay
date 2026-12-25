@@ -1,19 +1,22 @@
 <script lang="ts">
   import CopyBox from "../components/CopyBox.svelte";
   import Problem from "../components/Problem.svelte";
+  import Slider from "../components/Slider.svelte";
   import { currencyOf } from "../lib/assets.ts";
-  import { getCodes, getPayout, type Payout } from "../lib/chain.ts";
+  import { getEntries, getPayout, type Payout } from "../lib/chain.ts";
   import { loadCircuit } from "../lib/circuit.ts";
-  import { payCode } from "../lib/field.ts";
+  import { sharesOf } from "../lib/claim.ts";
   import { formatMoney, message, payoutTitle } from "../lib/format.ts";
   import { cleanAudience, makeReceipt, MAX_AUDIENCE, receiptPath } from "../lib/receipt.ts";
-  import { payoutPath } from "../lib/route.ts";
+  import { payoutPath, sameForAll } from "../lib/route.ts";
+  import { crowdSize, type Entry } from "../lib/shares.ts";
   import { loadSecret, previousSecret } from "../lib/store.ts";
 
   let { contract, id }: { contract: string; id: number } = $props();
 
   let payout = $state.raw<Payout>();
-  let codes = $state.raw<bigint[]>([]);
+  let entries = $state.raw<Entry[]>([]);
+  let shown = $state(1);
   let audienceText = $state("");
   let working = $state(false);
   let problem = $state("");
@@ -22,13 +25,17 @@
 
   const audience = $derived(cleanAudience(audienceText));
   const secret = $derived(
-    [loadSecret(), previousSecret()].find((it) => it !== undefined && codes.includes(payCode(it)))
+    [loadSecret(), previousSecret()].find((it) => it !== undefined && sharesOf(entries, it) > 0)
   );
+  const mine = $derived(secret === undefined ? 0 : sharesOf(entries, secret));
+  const crowd = $derived(crowdSize(entries, shown));
+  const money = $derived(payout ? formatMoney(payout.share * BigInt(shown), payout.token) : "");
 
   async function load() {
     problem = "";
     try {
-      [payout, codes] = await Promise.all([getPayout(contract, id), getCodes(contract, id)]);
+      [payout, entries] = await Promise.all([getPayout(contract, id), getEntries(contract, id)]);
+      shown = Math.max(1, mine);
     } catch (error) {
       problem = message(error);
     }
@@ -41,7 +48,10 @@
     working = true;
     problem = "";
     try {
-      const receipt = await makeReceipt(secret, payout, codes, contract, audience, await loadCircuit());
+      const receipt = await makeReceipt(
+        ...([secret, payout, entries, contract, audience, shown] as const),
+        await loadCircuit(sameForAll(contract) ? "claim" : "shares")
+      );
       link = new URL(receiptPath(receipt), location.href).href;
       madeFor = receipt.audience;
     } catch (error) {
@@ -92,6 +102,16 @@
             Their name is sealed into the receipt, so they can't pass it off as made for someone else.
             Receipts for different people can't be matched up with each other.
           </p>
+          {#if mine > 1}
+            <div class="mt-8 max-w-xl">
+              <div class="flex items-baseline justify-between gap-4">
+                <label class="font-semibold" for="shown">Show at least</label>
+                <strong class="text-xl">{money}</strong>
+              </div>
+              <Slider id="shown" bind:value={shown} max={mine} text={money} disabled={working} />
+              <p class="text-soft">Show only as much as they need to see. They can't tell if you were given more.</p>
+            </div>
+          {/if}
           <button class="button mt-6" disabled={!audience || working}>{working ? "Making your receipt…" : "Make the receipt"}</button>
         </form>
         <div class="max-w-xl"><Problem text={problem} /></div>
@@ -100,11 +120,15 @@
 
     <aside class="overflow-hidden rounded-xl bg-white p-6 sm:p-8" aria-label="What the receipt shows">
       <h2>What it shows</h2>
-      <p class="figure mt-6 text-5xl">{formatMoney(payout.amount, payout.token)}</p>
-      <p class="mt-4">For <a class="text-link" href={payoutPath(contract, id)}>{payoutTitle(payout)}</a>, and that you're one of its {payout.people} people.</p>
+      {#if payout.shares !== payout.people}<p class="mt-6 font-semibold">At least</p>{/if}
+      <p class="figure {payout.shares === payout.people ? 'mt-6' : 'mt-2'} text-5xl">{money}</p>
+      <p class="mt-4">
+        For <a class="text-link" href={payoutPath(contract, id)}>{payoutTitle(payout)}</a>, and that
+        {crowd === 1 ? "you're the only one who gets that much." : `you're one of ${crowd} people who get it.`}
+      </p>
       <div class="tear -mx-6 mt-5 sm:-mx-8"><span></span></div>
       <h3 class="mt-4">What it doesn't show</h3>
-      <p class="text-soft mt-1">Which of the {payout.people} you are, your wallet, or your other payouts.</p>
+      <p class="text-soft mt-1">{crowd === 1 ? "Your" : `Which of the ${crowd} you are, your`} wallet, or your other payouts.</p>
     </aside>
   </div>
 {/if}

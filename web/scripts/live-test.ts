@@ -1,6 +1,7 @@
 // The whole flow against the deployed Testnet contract, including the ways
 // someone might try to cheat: npm run test:live
 import { readFileSync } from "node:fs";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 
 import { type Currency, USDC, XLM } from "../src/lib/assets.ts";
 import {
@@ -9,7 +10,7 @@ import {
   checkRecipient,
   createPayout,
   getBalance,
-  getCodes,
+  getEntries,
   getPayout,
   newFundedAccount,
   refundPayout,
@@ -18,14 +19,17 @@ import {
   UNIT
 } from "../src/lib/chain.ts";
 import { CONTRACT_ID } from "../src/lib/deployment.ts";
-import { MAX_PEOPLE, merkleRoot, newSecret, payCode, sortCodes } from "../src/lib/field.ts";
+import { newSecret, payCode, payoutInput, toBytes32 } from "../src/lib/field.ts";
 import { findPayouts } from "../src/lib/inbox.ts";
-import { proveClaim } from "../src/lib/prove.ts";
+import { entriesRoot, MAX_ENTRIES, proveShares, shareNullifier } from "../src/lib/shares.ts";
 import { keypairSigner, type Signer } from "../src/lib/signer.ts";
+
+// Node gives up on a connection after a quarter of a second, which slow lines need more of.
+setDefaultAutoSelectFamilyAttemptTimeout(5000);
 
 const file = (name: string) =>
   new Uint8Array(readFileSync(new URL(`../../circuits/setup/${name}`, import.meta.url)));
-const files = { wasm: file("claim.wasm"), zkey: file("claim.zkey") };
+const files = { wasm: file("shares.wasm"), zkey: file("shares.zkey") };
 const DAY = 86_400;
 const now = () => Math.floor(Date.now() / 1000);
 let failed = false;
@@ -45,25 +49,31 @@ async function outcome(action: Promise<unknown>): Promise<number | string | unde
   }
 }
 
-async function lock(sender: Signer, people: bigint[], currency: Currency, amount: bigint, deadline: number) {
-  const codes = sortCodes(people.map(payCode));
+async function lock(
+  sender: Signer,
+  people: bigint[],
+  currency: Currency,
+  share: bigint,
+  deadline: number,
+  shares: (index: number) => number = () => 1
+) {
+  const entries = people.map((it, i) => ({ code: payCode(it), shares: shares(i) }));
   const { id, hash } = await createPayout(sender, CONTRACT_ID, {
     currency,
-    amount,
-    codes,
+    share,
+    entries,
     deadline,
     note: "Live test"
   });
   // Read back, so the rest uses only what a claimer would have.
   const [payout, published] = await Promise.all([
     getPayout(CONTRACT_ID, id),
-    getCodes(CONTRACT_ID, id)
+    getEntries(CONTRACT_ID, id)
   ]);
-  const prove = (secret: bigint, recipient: string) =>
-    proveClaim(
-      { secret, codes: published, root: payout.root, contractId: CONTRACT_ID, payoutId: id, recipient },
-      files
-    );
+  const prove = (secret: bigint, recipient: string, start = 0, take = 1) => {
+    const request = { secret, entries: published, root: payout.root, contractId: CONTRACT_ID };
+    return proveShares({ ...request, payoutId: id, recipient, start, take }, files);
+  };
   return { id, hash, payout, published, prove };
 }
 
@@ -79,7 +89,7 @@ const amount = 25n * UNIT;
 const deadline = now() + 240;
 const xlm = await lock(sender, people, XLM, amount, deadline);
 check("sender locks 3 x 25 XLM", xlm.payout.people === 3, `payout ${xlm.id}, tx ${xlm.hash}`);
-check("the contract built the right tree", merkleRoot(xlm.published) === xlm.payout.root);
+check("the contract built the right tree", entriesRoot(xlm.published) === xlm.payout.root);
 const { found } = await findPayouts([CONTRACT_ID], [people[0]]);
 check("alice finds it without a link", found.length === 1 && found[0].payout.id === xlm.id);
 
@@ -126,6 +136,31 @@ check(
   `tx ${usdcPaid.hash}`
 );
 
+console.log("\nDifferent amounts: 12, 3 and 3 shares of 10 XLM");
+const uneven = await lock(sender, people, XLM, 10n * UNIT, now() + DAY, (i) => (i === 0 ? 12 : 3));
+check("the total is locked", uneven.payout.shares === 18, `tx ${uneven.hash}`);
+const eight = await uneven.prove(people[0], alice.publicKey(), 0, 8);
+const cut = { ...eight, nullifiers: eight.nullifiers.slice(0, 7) };
+const shorter = submitClaim(relayer, CONTRACT_ID, uneven.id, alice.publicKey(), cut);
+check("a claim can't be cut short", (await outcome(shorter)) === 106);
+// Bob's fourth share doesn't exist, so he borrows a proof for something else.
+const input = await payoutInput(CONTRACT_ID, uneven.id);
+const fourth = toBytes32(shareNullifier(people[1], input, 3));
+const honest = await uneven.prove(people[1], bob.publicKey(), 0, 3);
+const invented = { ...honest, nullifiers: [...honest.nullifiers, fourth] };
+const more = submitClaim(relayer, CONTRACT_ID, uneven.id, bob.publicKey(), invented);
+check("nobody gets more shares than they were given", (await outcome(more)) === 106);
+const beforeShares = await getBalance(alice.publicKey(), XLM);
+const firstPart = await submitClaim(relayer, CONTRACT_ID, uneven.id, alice.publicKey(), eight);
+const afterShares = await getBalance(alice.publicKey(), XLM);
+check("alice takes 8 of her 12", afterShares! - beforeShares! === 80n * UNIT, `tx ${firstPart.hash}`);
+const overlap = await uneven.prove(people[0], bob.publicKey(), 7, 5);
+const overlapping = submitClaim(relayer, CONTRACT_ID, uneven.id, bob.publicKey(), overlap);
+check("shares can't be claimed twice in an overlap", (await outcome(overlapping)) === 105);
+const rest = await uneven.prove(people[0], bob.publicKey(), 8, 4);
+const lastPart = await submitClaim(relayer, CONTRACT_ID, uneven.id, bob.publicKey(), rest);
+check("the rest goes to another wallet", true, `tx ${lastPart.hash}`);
+
 console.log("\nFive people paying at the same moment");
 const crowded = await Promise.allSettled(
   keys.map((key) => lock(keypairSigner(key), people, XLM, UNIT, now() + DAY))
@@ -134,10 +169,10 @@ const made = crowded.flatMap((it) => (it.status === "fulfilled" ? [it.value.id] 
 check("all of them succeed", new Set(made).size === keys.length, `payouts ${made.join(", ")}`);
 for (const it of crowded) if (it.status === "rejected") console.log(`      ${it.reason}`);
 
-console.log(`\n${MAX_PEOPLE} people`);
-const crowd = Array.from({ length: MAX_PEOPLE }, newSecret);
-const big = await lock(sender, crowd, XLM, UNIT, now() + DAY);
-const last = await big.prove(crowd[MAX_PEOPLE - 1], bob.publicKey());
+console.log(`\n${MAX_ENTRIES} people`);
+const crowd = Array.from({ length: MAX_ENTRIES }, newSecret);
+const big = await lock(sender, crowd, XLM, UNIT / 100n, now() + DAY, (i) => 1 + (i % 64));
+const last = await big.prove(crowd[MAX_ENTRIES - 1], bob.publicKey());
 const bigPaid = await submitClaim(relayer, CONTRACT_ID, big.id, bob.publicKey(), last);
 check("a full list can be paid and claimed", true, `tx ${big.hash}, claim ${bigPaid.hash}`);
 

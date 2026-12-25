@@ -1,7 +1,7 @@
 import { Keypair } from "@stellar/stellar-sdk";
 
 import { newFundedAccount } from "./chain.ts";
-import { FIELD, newSecret } from "./field.ts";
+import { FIELD, newSecret, payCode } from "./field.ts";
 import { read, readJson, remove, write } from "./storage.ts";
 
 const SECRET_KEY = "quietpay.secret";
@@ -11,6 +11,7 @@ const SENT_KEY = "quietpay.sent";
 const WALLETS_KEY = "quietpay.wallets";
 const CLAIMS_KEY = "quietpay.claims";
 const PENDING_KEY = "quietpay.pending";
+const PROGRESS_KEY = "quietpay.progress";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -117,15 +118,51 @@ export function rememberSent({ contract, id }: PayoutRef): void {
   write(SENT_KEY, JSON.stringify(saved));
 }
 
-/** Notes where a claim is going, before it's sent. */
-export function rememberClaim(payout: PayoutRef, wallet: string): void {
-  const saved = readJson(CLAIMS_KEY, isRecord) ?? {};
-  write(CLAIMS_KEY, JSON.stringify({ ...saved, [refKey(payout)]: wallet }));
+/** How many shares of a payout went to each wallet from this browser. */
+export function claimedTo(payout: PayoutRef): Map<string, number> {
+  const saved = readJson(CLAIMS_KEY, isRecord)?.[refKey(payout)];
+  // Just the wallet, from before shares.
+  if (typeof saved === "string") return new Map([[saved, 1]]);
+  if (!isRecord(saved)) return new Map();
+  return new Map(
+    Object.entries(saved).filter((it): it is [string, number] => Number.isInteger(it[1]))
+  );
 }
 
-export function claimedTo(payout: PayoutRef): string | undefined {
-  const wallet = readJson(CLAIMS_KEY, isRecord)?.[refKey(payout)];
-  return typeof wallet === "string" ? wallet : undefined;
+/**
+ * Notes where shares are going, before they're sent. Returns a function that
+ * takes it back, for when they certainly weren't.
+ */
+export function rememberClaim(payout: PayoutRef, wallet: string, shares: number): () => void {
+  const change = (by: number) => {
+    const saved = readJson(CLAIMS_KEY, isRecord) ?? {};
+    const wallets = claimedTo(payout);
+    const total = (wallets.get(wallet) ?? 0) + by;
+    if (total > 0) wallets.set(wallet, total);
+    else wallets.delete(wallet);
+    write(
+      CLAIMS_KEY,
+      JSON.stringify({ ...saved, [refKey(payout)]: Object.fromEntries(wallets) })
+    );
+  };
+  change(shares);
+  return () => change(-shares);
+}
+
+// Another key has its own shares, so its progress is kept apart.
+const progressKey = (payout: PayoutRef, secret: bigint) =>
+  `${refKey(payout)}/${payCode(secret).toString(16).slice(0, 12)}`;
+
+/** How many of this key's shares are known to be claimed. There may be more. */
+export function progressOf(payout: PayoutRef, secret: bigint): number {
+  const count = readJson(PROGRESS_KEY, isRecord)?.[progressKey(payout, secret)];
+  return typeof count === "number" && Number.isInteger(count) && count > 0 ? count : 0;
+}
+
+/** Only call this once Stellar has confirmed it. Too high would hide money. */
+export function saveProgress(payout: PayoutRef, secret: bigint, claimed: number): void {
+  const saved = readJson(PROGRESS_KEY, isRecord) ?? {};
+  write(PROGRESS_KEY, JSON.stringify({ ...saved, [progressKey(payout, secret)]: claimed }));
 }
 
 /** A payment that was sent, but whose result isn't known yet. */

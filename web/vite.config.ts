@@ -7,7 +7,7 @@ import { defineConfig } from "vitest/config";
 
 // The browser downloads the same circuit files the tests use.
 mkdirSync("public/circuit", { recursive: true });
-for (const file of ["claim.wasm", "claim.zkey"]) {
+for (const file of ["claim.wasm", "claim.zkey", "shares.wasm", "shares.zkey"]) {
   cpSync(`../circuits/setup/${file}`, `public/circuit/${file}`);
 }
 

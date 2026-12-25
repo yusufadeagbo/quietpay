@@ -1,4 +1,9 @@
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
+
 import { defineConfig, devices } from "@playwright/test";
+
+// Node gives up on a connection after a quarter of a second, which slow lines need more of.
+setDefaultAutoSelectFamilyAttemptTimeout(5000);
 
 // SITE_URL tests a deployed copy instead of a local build.
 const site = process.env.SITE_URL;

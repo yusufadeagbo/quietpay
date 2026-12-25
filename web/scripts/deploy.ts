@@ -19,7 +19,7 @@ const stellar = (...args: string[]) =>
 stellar("contract", "build", "--manifest-path", path("contract/Cargo.toml"), "--locked");
 
 const vk = encodeVerifyingKey(
-  JSON.parse(readFileSync(path("circuits/setup/verification_key.json"), "utf8"))
+  JSON.parse(readFileSync(path("circuits/setup/shares_verification_key.json"), "utf8"))
 );
 mkdirSync(path("build"), { recursive: true });
 writeFileSync(

@@ -1,28 +1,41 @@
-import verificationKey from "../../../circuits/setup/verification_key.json" with { type: "json" };
-import { getCodes, getPayout, now, type Payout } from "./chain.ts";
+import sharesKey from "../../../circuits/setup/shares_verification_key.json" with { type: "json" };
+import claimKey from "../../../circuits/setup/verification_key.json" with { type: "json" };
+import { getEntries, getPayout, now, type Payout } from "./chain.ts";
 import type { CircuitFiles } from "./circuit.ts";
+import { rootOf, sharesOf } from "./claim.ts";
 import {
   FIELD,
   fromBytes,
   joinBytes32,
   merklePath,
-  merkleRoot,
   nullifierFor,
   payCode,
   sha256ToField
 } from "./field.ts";
 import { proveInputs } from "./prove.ts";
-import { CONTRACTS, contractFromTag, contractTag } from "./route.ts";
+import { CONTRACTS, contractFromTag, contractTag, sameForAll } from "./route.ts";
+import {
+  crowdSize,
+  type Entry,
+  entryPath,
+  MAX_SHARES,
+  padNullifiers,
+  proveSharesInputs,
+  shareNullifier
+} from "./shares.ts";
 
 /**
  * A receipt proves that someone is on a payout's list, without saying which
- * person they are or which wallet they used. It uses the same circuit as a
- * claim, but with inputs that no contract would accept, so a receipt can never
- * be used to take money.
+ * person they are or which wallet they used. If people get different amounts, it
+ * says "at least this much", so they can show less than they're owed. It uses the
+ * same circuit as a claim, but with inputs that no contract would accept, so a
+ * receipt can never be used to take money.
  */
 export interface Receipt {
   contract: string;
   payoutId: number;
+  /** They have at least this many. */
+  shares: number;
   /** Who it was made for. A receipt shown to anyone else is second-hand. */
   audience: string;
   /** Unix seconds. */
@@ -46,11 +59,12 @@ export function cleanAudience(text: string): string {
 }
 
 // JSON keeps the parts apart, so no two statements can be written the same way.
+// The number of shares isn't among them, because the proof itself covers it.
 const encode = (...parts: (string | number)[]) =>
   new TextEncoder().encode(JSON.stringify(["quietpay receipt 1", ...parts]));
 
 /** What takes the place of the payout and recipient in a claim. */
-async function receiptInputs(receipt: Omit<Receipt, "personId" | "proof">) {
+async function receiptInputs(receipt: Omit<Receipt, "personId" | "proof" | "shares">) {
   const { contract, payoutId, audience, made } = receipt;
   const [scope, statement] = await Promise.all([
     sha256ToField(encode("scope", contract, payoutId, audience)),
@@ -62,27 +76,44 @@ async function receiptInputs(receipt: Omit<Receipt, "personId" | "proof">) {
 export async function makeReceipt(
   secret: bigint,
   payout: Pick<Payout, "id" | "root">,
-  codes: bigint[],
+  entries: Entry[],
   contract: string,
   audience: string,
+  shares: number,
   files: CircuitFiles
 ): Promise<Receipt> {
-  const path = merklePath(codes, payCode(secret));
-  if (!path || path.root !== payout.root) throw new Error("Your pay code isn't in this payout.");
+  const mine = sharesOf(entries, secret);
+  if (mine === 0 || rootOf(contract, entries) !== payout.root) {
+    throw new Error("Your pay code isn't in this payout.");
+  }
+  if (shares < 1 || shares > mine) throw new Error("You can't show more than you were given.");
   const details = {
     contract,
     payoutId: payout.id,
+    shares,
     audience: cleanAudience(audience),
     made: Math.floor(now())
   };
   const { scope, statement } = await receiptInputs(details);
-  const personId = nullifierFor(secret, scope);
-  const { a, b, c } = await proveInputs(
-    secret,
-    path,
-    { nullifier: personId, payout: scope, recipient: statement },
-    files
-  );
+  const code = payCode(secret);
+  let personId: bigint;
+  let parts: { a: Uint8Array; b: Uint8Array; c: Uint8Array };
+  if (sameForAll(contract)) {
+    personId = nullifierFor(secret, scope);
+    const path = merklePath(entries.map((it) => it.code), code)!;
+    const inputs = { nullifier: personId, payout: scope, recipient: statement };
+    parts = await proveInputs(secret, path, inputs, files);
+  } else {
+    personId = shareNullifier(secret, scope, 0);
+    parts = await proveSharesInputs(
+      {
+        ...{ secret, shares: mine, path: entryPath(entries, code)!, start: 0, take: shares },
+        ...{ payout: scope, recipient: statement, receipt: true, nullifiers: [personId] }
+      },
+      files
+    );
+  }
+  const { a, b, c } = parts;
   const proof = new Uint8Array(PROOF_BYTES);
   proof.set(a, 0);
   proof.set(b, 64);
@@ -91,7 +122,13 @@ export async function makeReceipt(
 }
 
 export type Verdict =
-  | { state: "genuine"; payout: Payout; old: boolean }
+  | {
+      state: "genuine";
+      payout: Payout;
+      old: boolean;
+      /** How many people on the list have that many shares. */
+      crowd: number;
+    }
   | { state: "false"; reason: string };
 
 /** Checks a receipt against Stellar's own record, trusting nothing in the link. */
@@ -102,18 +139,22 @@ export async function checkReceipt(receipt: Receipt): Promise<Verdict> {
   if (receipt.made > now() + 600) {
     return { state: "false", reason: "It's dated in the future." };
   }
-  const [payout, codes] = await Promise.all([
+  const [payout, entries] = await Promise.all([
     getPayout(receipt.contract, receipt.payoutId),
-    getCodes(receipt.contract, receipt.payoutId)
+    getEntries(receipt.contract, receipt.payoutId)
   ]);
   const { scope, statement } = await receiptInputs(receipt);
   const { groth16 } = await import("snarkjs");
+  const signals = sameForAll(receipt.contract)
+    ? [payout.root, receipt.personId, scope, statement]
+    : // The last ones are the number of shares and the mark of a receipt.
+      [payout.root, scope, statement, receipt.shares, 1, ...padNullifiers([receipt.personId])];
   const valid =
-    merkleRoot(codes) === payout.root &&
+    rootOf(receipt.contract, entries) === payout.root &&
     (await groth16
       .verify(
-        verificationKey,
-        [payout.root, receipt.personId, scope, statement].map(String),
+        sameForAll(receipt.contract) ? claimKey : sharesKey,
+        signals.map(String),
         decodeProof(receipt.proof)
       )
       // Points that aren't on the curve make it throw.
@@ -124,7 +165,12 @@ export async function checkReceipt(receipt: Receipt): Promise<Verdict> {
       reason: "The proof doesn't match. Something was changed, or it was never real."
     };
   }
-  return { state: "genuine", payout, old: now() - receipt.made > VALID_DAYS * 86_400 };
+  return {
+    state: "genuine",
+    payout,
+    old: now() - receipt.made > VALID_DAYS * 86_400,
+    crowd: crowdSize(entries, receipt.shares)
+  };
 }
 
 function decodeProof(bytes: Uint8Array) {
@@ -160,7 +206,9 @@ export function receiptPath(receipt: Receipt): string {
     receipt.made,
     toBase64Url(new TextEncoder().encode(receipt.audience)),
     toBase64Url(joinBytes32(receipt.personId.toString())),
-    toBase64Url(receipt.proof)
+    toBase64Url(receipt.proof),
+    // Everyone had one before shares, and links from then don't say so.
+    ...(sameForAll(receipt.contract) ? [] : [receipt.shares])
   ];
   return `#/receipt/${parts.join(".")}`;
 }
@@ -168,11 +216,12 @@ export function receiptPath(receipt: Receipt): string {
 /** Reads a receipt link. Undefined if it's cut off or isn't one. */
 export function parseReceipt(text: string): Receipt | undefined {
   try {
-    const [tag, id, made, audience, person, proof, ...rest] = text.split(".");
+    const [tag, id, made, audience, person, proof, shares, ...rest] = text.split(".");
     const contract = contractFromTag(tag);
     const receipt = {
       contract: contract ?? "",
       payoutId: Number(id),
+      shares: Number(shares ?? 1),
       made: Number(made),
       audience: new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(audience)),
       personId: fromBytes(fromBase64Url(person)),
@@ -181,6 +230,10 @@ export function parseReceipt(text: string): Receipt | undefined {
     const ok =
       contract !== undefined &&
       rest.length === 0 &&
+      (shares === undefined) === sameForAll(contract) &&
+      Number.isInteger(receipt.shares) &&
+      receipt.shares > 0 &&
+      receipt.shares <= MAX_SHARES &&
       Number.isSafeInteger(receipt.payoutId) &&
       receipt.payoutId > 0 &&
       Number.isSafeInteger(receipt.made) &&

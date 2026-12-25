@@ -48,7 +48,7 @@ async function honest() {
     payout: String(payout),
     recipient: String(await recipientInput(WALLET)),
     take: "3",
-    fromFirst: "0",
+    receipt: "0",
     nullifiers: [...spent, "0", "0", "0", "0", "0"]
   };
 }
@@ -87,7 +87,8 @@ describe("the shares circuit", () => {
         nullifiers: [spent(2, 1)[0], spent(2, 1)[0], spent(4, 1)[0], ...Array(5).fill("0")]
       },
       "someone else's secret": { secret: String(newSecret()) },
-      "counted from the first when it isn't": { fromFirst: "1" }
+      "a receipt that doesn't start at the first": { receipt: "1" },
+      "a receipt setting that is neither yes nor no": { receipt: "2" }
     };
     for (const [name, lie] of Object.entries(lies)) {
       expect(await accepts({ ...(await honest()), ...lie }), name).toBe(false);

@@ -36,7 +36,7 @@ const FIELD_SIZE: [u8; 32] = [
     0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
     0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
 ];
-/// root, payout, recipient, take, fromFirst and the nullifiers, plus the
+/// root, payout, recipient, take, receipt and the nullifiers, plus the
 /// constant term.
 const VK_IC_LEN: u32 = 6 + MAX_TAKE;
 
@@ -265,7 +265,7 @@ impl Quietpay {
             Bn254Fr::from_bytes(Self::payout_input(env.clone(), id)),
             Bn254Fr::from_bytes(to_field(&env, &recipient.clone().to_xdr(&env))),
             Bn254Fr::from_u256(U256::from_u32(&env, take)),
-            // fromFirst: only receipts set it.
+            // Not a receipt. This keeps receipts from taking money.
             zero.clone(),
         ];
         // Store and compare the reduced values. Otherwise `nullifier + r` would

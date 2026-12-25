@@ -12,12 +12,24 @@ import {
   toBytes32
 } from "./field.ts";
 
-export interface ClaimProof {
-  nullifier: Uint8Array;
+/** A Groth16 proof as the contract takes it. */
+export interface Proof {
   a: Uint8Array;
   b: Uint8Array;
   c: Uint8Array;
 }
+
+/** For contracts from before shares. */
+export interface ClaimProof extends Proof {
+  nullifier: Uint8Array;
+}
+
+export interface SharesProof extends Proof {
+  /** One for each share taken. */
+  nullifiers: Uint8Array[];
+}
+
+export type AnyProof = ClaimProof | SharesProof;
 
 export interface ClaimRequest {
   secret: bigint;
@@ -30,7 +42,7 @@ export interface ClaimRequest {
 }
 
 /** snarkjs coordinates in the byte order Stellar expects. */
-export function encodeProof(proof: Groth16Proof): Omit<ClaimProof, "nullifier"> {
+export function encodeProof(proof: Groth16Proof): Proof {
   const { pi_a: a, pi_b: b, pi_c: c } = proof;
   return {
     a: joinBytes32(a[0], a[1]),
@@ -39,34 +51,39 @@ export function encodeProof(proof: Groth16Proof): Omit<ClaimProof, "nullifier"> 
   };
 }
 
-/** Runs the circuit. Claims and receipts give its last three inputs different meanings. */
-export async function proveInputs(
+/** Runs a circuit on this device. */
+export async function runCircuit(
+  inputs: Record<string, string | string[]>,
+  files: CircuitFiles
+): Promise<Proof> {
+  const { groth16 } = await import("snarkjs");
+  const { proof } = await groth16.fullProve(inputs, files.wasm, files.zkey).catch(() => {
+    throw new Error(
+      "This device couldn't make the proof. Close other tabs and try again, or use another device."
+    );
+  });
+  return encodeProof(proof);
+}
+
+/** The first circuit. Claims and receipts give its last three inputs different meanings. */
+export function proveInputs(
   secret: bigint,
   path: MerklePath,
   inputs: { nullifier: bigint; payout: bigint; recipient: bigint },
   files: CircuitFiles
-): Promise<Omit<ClaimProof, "nullifier">> {
-  const { groth16 } = await import("snarkjs");
-  const { proof } = await groth16
-    .fullProve(
-      {
-        secret: secret.toString(),
-        siblings: path.siblings.map(String),
-        sides: path.sides.map(String),
-        root: path.root.toString(),
-        nullifier: inputs.nullifier.toString(),
-        payout: inputs.payout.toString(),
-        recipient: inputs.recipient.toString()
-      },
-      files.wasm,
-      files.zkey
-    )
-    .catch(() => {
-      throw new Error(
-        "This device couldn't make the proof. Close other tabs and try again, or use another device."
-      );
-    });
-  return encodeProof(proof);
+): Promise<Proof> {
+  return runCircuit(
+    {
+      secret: secret.toString(),
+      siblings: path.siblings.map(String),
+      sides: path.sides.map(String),
+      root: path.root.toString(),
+      nullifier: inputs.nullifier.toString(),
+      payout: inputs.payout.toString(),
+      recipient: inputs.recipient.toString()
+    },
+    files
+  );
 }
 
 /** Proves a claim on this device. The secret is never sent anywhere. */
