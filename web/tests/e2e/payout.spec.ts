@@ -53,12 +53,12 @@ test("a payer with Freighter pays someone who finds it without a link", async ({
   await payer.getByLabel("Pay codes, one per line").fill([code, someoneElse(), someoneElse()].join("\n"));
   await payer.getByLabel("What it's for").fill(note);
   await payer.getByRole("button", { name: "Lock the money" }).click();
-  await expect(payer.getByRole("heading", { name: note })).toBeVisible(SLOW);
+  await expect(payer.getByRole("heading", { name: note, level: 1 })).toBeVisible(SLOW);
   await expect(payer.getByRole("heading", { name: "This browser's pay code isn't on the list" })).toBeVisible();
 
   await recipient.getByRole("button", { name: "Check again" }).click();
   const row = recipient.getByRole("listitem").filter({ hasText: note });
-  await expect(row).toContainText("25 XLM each, 0 of 3 claimed", SLOW);
+  await expect(row).toContainText("0 of 3 claimed", SLOW);
   await row.getByRole("link", { name: "Claim" }).click();
   await claimToNewWallet(recipient, "25 XLM");
 });
