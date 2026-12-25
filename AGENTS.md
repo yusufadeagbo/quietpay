@@ -20,6 +20,7 @@ No environment variables or keys are needed. The tests create their own Testnet 
 - `contract/src/lib.rs`: the contract
 - `web/src/lib/field.ts`: pay codes, the Merkle tree and hashing
 - `web/src/lib/prove.ts`: makes a proof
+- `web/src/lib/receipt.ts`: proof of income, made with the same circuit
 - `web/src/lib/chain.ts`: everything that talks to Stellar
 - `web/src/lib/signer.ts`: the test account and Freighter
 - `web/src/lib/store.ts`: everything kept in the browser. Save before sending, never after

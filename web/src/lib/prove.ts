@@ -4,6 +4,7 @@ import type { CircuitFiles } from "./circuit.ts";
 import {
   joinBytes32,
   merklePath,
+  type MerklePath,
   nullifierFor,
   payCode,
   payoutInput,
@@ -38,34 +39,50 @@ export function encodeProof(proof: Groth16Proof): Omit<ClaimProof, "nullifier"> 
   };
 }
 
+/** Runs the circuit. Claims and receipts give its last three inputs different meanings. */
+export async function proveInputs(
+  secret: bigint,
+  path: MerklePath,
+  inputs: { nullifier: bigint; payout: bigint; recipient: bigint },
+  files: CircuitFiles
+): Promise<Omit<ClaimProof, "nullifier">> {
+  const { groth16 } = await import("snarkjs");
+  const { proof } = await groth16
+    .fullProve(
+      {
+        secret: secret.toString(),
+        siblings: path.siblings.map(String),
+        sides: path.sides.map(String),
+        root: path.root.toString(),
+        nullifier: inputs.nullifier.toString(),
+        payout: inputs.payout.toString(),
+        recipient: inputs.recipient.toString()
+      },
+      files.wasm,
+      files.zkey
+    )
+    .catch(() => {
+      throw new Error(
+        "This device couldn't make the proof. Close other tabs and try again, or use another device."
+      );
+    });
+  return encodeProof(proof);
+}
+
 /** Proves a claim on this device. The secret is never sent anywhere. */
 export async function proveClaim(
   request: ClaimRequest,
   files: CircuitFiles
 ): Promise<ClaimProof> {
-  const { secret, codes, contractId, payoutId, recipient } = request;
+  const { secret, codes, contractId, payoutId } = request;
   const path = merklePath(codes, payCode(secret));
   if (!path) throw new Error("Your pay code isn't in this payout.");
   if (path.root !== request.root) {
     throw new Error("This payout was set up incorrectly, so nobody can claim from it.");
   }
-
   const payout = await payoutInput(contractId, payoutId);
+  const recipient = await recipientInput(request.recipient);
   const nullifier = nullifierFor(secret, payout);
-  const { groth16 } = await import("snarkjs");
-  const input = {
-    secret: secret.toString(),
-    siblings: path.siblings.map(String),
-    sides: path.sides.map(String),
-    root: path.root.toString(),
-    nullifier: nullifier.toString(),
-    payout: payout.toString(),
-    recipient: (await recipientInput(recipient)).toString()
-  };
-  const { proof } = await groth16.fullProve(input, files.wasm, files.zkey).catch(() => {
-    throw new Error(
-      "This device couldn't make the proof. Close other tabs and try again, or use another device."
-    );
-  });
-  return { nullifier: toBytes32(nullifier), ...encodeProof(proof) };
+  const proof = await proveInputs(secret, path, { nullifier, payout, recipient }, files);
+  return { nullifier: toBytes32(nullifier), ...proof };
 }

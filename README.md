@@ -14,6 +14,8 @@ It's for people who pay groups: teams paying contractors, grant programmes and h
 2. **The payer locks the money.** They paste the codes and choose one amount for everyone. The contract holds the total.
 3. **Each person claims to any wallet.** Their browser makes a zero-knowledge proof that says "I own one of these codes, pay this wallet" without saying which code.
 
+Afterwards, they can **prove their income without showing their wallet**. A receipt tells a landlord or a bank who the payer is and how much they set aside for this person, and nothing else. It's a link that anyone can check in their browser.
+
 What isn't claimed by the deadline goes back to the payer. Payouts can be in XLM or USDC, for up to 256 people.
 
 **[Try it on Testnet](https://yusufadeagbo.github.io/quietpay/)**, or run it yourself.
@@ -34,6 +36,8 @@ Open the address it prints, then:
 2. Choose **Lock the money**. The app gets a free Testnet account and pays from it.
 3. Choose **Make me a new wallet**, then **Claim**.
 4. Follow the link to see the payment. It shows the wallet, but not which code was used.
+
+To try a receipt, choose **Prove your pay** after claiming, make one for "Acme Rentals", and open its link in a private window.
 
 To try it as two people, open **Get paid** in a private window, copy the code and add it to a list in your main window. The payout then appears under **Waiting for you** in the private window. You can also pay in test USDC, or from the [Freighter](https://www.freighter.app) wallet set to Test Net.
 
@@ -102,6 +106,22 @@ recipient = the wallet to pay
 When a payout is made, the contract builds the Merkle tree with Stellar's built-in Poseidon function, so a payout that exists can always be claimed. For 256 people that takes about two thirds of what one transaction may use.
 
 For a claim, it verifies the proof with Stellar's built-in BN254 functions, records the marker and sends the money, all in one transaction. The payout value covers the contract's address and the payout number.
+
+### Receipts
+
+A receipt uses the same circuit as a claim, with other values in place of the payout and the recipient:
+
+```text
+scope     = hash("scope", contract, payout number, who it's for)
+statement = hash("statement", all of that, and the date)
+person    = Poseidon(secret, scope)
+```
+
+- Changing the name, date or payout breaks the proof.
+- `person` is the same each time one person shows one payout to one audience, so nobody can pose as two people. It's different for every other audience, and from the marker used in the claim, so it can't be linked to a wallet.
+- No contract accepts these values, so a receipt can't be used to take money.
+
+It proves that the person is on the payer's list for that amount. It doesn't prove that they've collected it, or their name, and only the payer can confirm that the paying account is theirs.
 
 ## Tests
 

@@ -40,6 +40,10 @@ export function formatTime(unixSeconds: number): string {
   });
 }
 
+export function formatDate(unixSeconds: number): string {
+  return new Date(unixSeconds * 1000).toLocaleDateString(undefined, { dateStyle: "long" });
+}
+
 export const transactionUrl = (hash: string) =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`;
 

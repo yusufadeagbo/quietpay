@@ -53,6 +53,27 @@
   <p class="mt-10 max-w-2xl">Whatever isn't claimed by the deadline goes back to you.</p>
 </section>
 
+<section class="mt-20 grid items-center gap-x-16 gap-y-10 sm:mt-28 lg:grid-cols-[1fr_24rem]">
+  <div>
+    <h2 class="text-3xl">Prove your income without opening your wallet</h2>
+    <p class="text-soft mt-5 max-w-xl text-lg">
+      Privacy is a problem when a landlord or a bank asks how much you earn. So everyone on a
+      list can make a receipt. It proves that this payer put them down for this much, and nothing else.
+    </p>
+    <p class="text-soft mt-4 max-w-xl text-lg">
+      It can't be edited or passed on under another name, and whoever gets it can check it in their
+      browser without an account.
+    </p>
+  </div>
+  <div class="bg-copy overflow-hidden rounded-xl p-6 sm:p-7" role="img" aria-label="An example receipt for 250 USDC, made for Acme Rentals">
+    <p class="text-xl font-semibold">December pay</p>
+    <p class="figure mt-5 text-4xl">250 USDC</p>
+    <div class="tear -mx-6 mt-5 sm:-mx-7"><span></span></div>
+    <div class="mt-4 flex justify-between"><span>Made for</span><span class="font-semibold">Acme Rentals</span></div>
+    <div class="mt-3 flex items-center justify-between"><span>Wallet</span><span class="relative h-7 w-36 overflow-hidden rounded"><Tint gap={5} class="absolute inset-0" /></span></div>
+  </div>
+</section>
+
 <section class="mt-20 grid gap-x-16 gap-y-8 sm:mt-28 lg:grid-cols-2">
   <div>
     <h2 class="text-3xl">What the public record shows</h2>

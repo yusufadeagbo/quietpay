@@ -45,6 +45,8 @@ export default defineConfig({
   // Relative paths, so the site also works from a subfolder like GitHub Pages.
   base: "./",
   plugins: [svelte(), tailwindcss(), contentPolicy],
+  // The verification key is outside this folder.
+  server: { fs: { allow: [".."] } },
   build: { target: "es2022", chunkSizeWarningLimit: 2500 },
   test: { include: ["tests/unit/**/*.test.ts"], testTimeout: 60_000 }
 });

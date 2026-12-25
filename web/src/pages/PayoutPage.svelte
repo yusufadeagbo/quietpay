@@ -19,6 +19,7 @@
     type Payout
   } from "../lib/chain.ts";
   import { loadCircuit } from "../lib/circuit.ts";
+  import { provePath } from "../lib/route.ts";
   import { merkleRoot, nullifierFor, payCode, payoutInput } from "../lib/field.ts";
   import { formatMoney, formatTime, message, payoutTitle, transactionUrl } from "../lib/format.ts";
   import { proveClaim } from "../lib/prove.ts";
@@ -157,6 +158,7 @@
           <a class="text-link" href={transactionUrl(paidHash)} target="_blank" rel="noreferrer">See the transaction</a>.
           It shows the wallet and the amount, but not which pay code was used.
         </p>
+        <p class="mt-2"><a class="text-link" href={provePath(contract, id)}>Prove your pay</a> without showing this wallet.</p>
         {#if walletSecret}
           <h3 class="mt-7">Save your new wallet's secret key</h3>
           <p class="mt-1 mb-4">You need it to use the money. A copy stays in this browser, under Get paid.</p>
@@ -177,6 +179,9 @@
         {/if}
       {:else if alreadyClaimed}
         <h2>You've already claimed this one</h2>
+        {#if currency}
+          <a class="button mt-5" href={provePath(contract, id)}>Prove your pay</a>
+        {/if}
         {#if sentTo}
           <p class="mt-3">The money went to <code class="text-[0.9375rem] break-all">{sentTo}</code></p>
           {#if madeWallets().some((it) => it.publicKey() === sentTo)}
@@ -250,19 +255,6 @@
 {/if}
 
 <style>
-  /* The envelope's lining lifts off the slip when the money arrives. */
-  .lift {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    pointer-events: none;
-    animation: lift 1100ms 150ms cubic-bezier(0.7, 0, 0.2, 1) both;
-  }
-  @keyframes lift {
-    to {
-      transform: translateY(-101%);
-    }
-  }
   .dot {
     width: 0.75rem;
     height: 0.75rem;

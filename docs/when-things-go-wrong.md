@@ -41,6 +41,17 @@ What Quietpay does in the cases that usually lose people money or trust. Each ro
 | Code injected into the page tries to send keys away | The page may only contact Stellar's Testnet servers | `disasters.spec.ts` |
 | Money is created, lost or paid twice by some odd sequence | 60 random games of 25 moves each check the balance after every move | `tests.rs` |
 
+## Receipts
+
+| Case | What happens | Covered by |
+|---|---|---|
+| The name, date, amount or payout is changed | The check fails | `receipt.test.ts`, `receipt.spec.ts` |
+| A receipt made for one landlord is shown to another | It still names the first one, and the page says to check that | `receipt.spec.ts` |
+| Several people use one person's receipt with the same landlord | They all have the same number | `receipt.test.ts` |
+| Someone tries to claim money with a receipt | The proof doesn't fit a claim | `receipt.test.ts` |
+| The link is cut off, or contains characters that mislead | It's refused before anything is checked | `receipt.test.ts`, `receipt.spec.ts` |
+| Stellar can't be reached | The page says it couldn't check, not that the receipt is false | Not tested |
+
 ## What it can't fix
 
 - **A lost key with no backup.** Unclaimed money goes back to the payer after the deadline, but the person can't claim it.
