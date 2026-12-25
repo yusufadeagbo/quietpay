@@ -59,11 +59,20 @@ impl Setup {
         )
     }
 
+    fn note(&self) -> String {
+        String::from_str(&self.env, "December prizes")
+    }
+
     fn root(&self) -> BytesN<32> {
         BytesN::from_array(&self.env, &ROOT)
     }
 
-    fn try_create(&self, amount: i128, codes: &Vec<BytesN<32>>, deadline: u64) -> Result<u32, Error> {
+    fn try_create(
+        &self,
+        amount: i128,
+        codes: &Vec<BytesN<32>>,
+        deadline: u64,
+    ) -> Result<u32, Error> {
         self.client
             .try_create(
                 &self.sender,
@@ -72,6 +81,7 @@ impl Setup {
                 codes,
                 &self.root(),
                 &deadline,
+                &self.note(),
             )
             .map(|id| id.unwrap())
             .map_err(|error| error.unwrap())
@@ -94,7 +104,13 @@ impl Setup {
         }
     }
 
-    fn claim(&self, id: u32, wallet: &str, nullifier: &[u8; 32], proof: &Proof) -> Result<(), Error> {
+    fn claim(
+        &self,
+        id: u32,
+        wallet: &str,
+        nullifier: &[u8; 32],
+        proof: &Proof,
+    ) -> Result<(), Error> {
         self.client
             .try_claim(
                 &id,
@@ -128,7 +144,10 @@ fn create_locks_the_full_amount() {
     assert_eq!(s.client.codes(&id), s.codes());
     let payout = s.client.payout(&id);
     assert_eq!((payout.people, payout.claimed), (3, 0));
+    assert_eq!(payout.note, s.note());
+    assert_eq!(s.client.latest(), 1);
     assert_eq!(s.create(), 2);
+    assert_eq!(s.client.latest(), 2);
 }
 
 #[test]
@@ -187,7 +206,10 @@ fn altered_proof_or_nullifier_does_not_pay_twice() {
 
         let used = setup();
         let id = used.create();
-        assert_eq!(used.claim(id, WALLET_1, &FIRST_NULLIFIER, &used.first()), Ok(()));
+        assert_eq!(
+            used.claim(id, WALLET_1, &FIRST_NULLIFIER, &used.first()),
+            Ok(())
+        );
         assert_eq!(
             used.claim(id, WALLET_1, &nullifier, &proof_in(&used, &a, &b)),
             Err(Error::AlreadyClaimed)
@@ -236,6 +258,7 @@ fn proof_does_not_work_for_another_list() {
         &s.codes(),
         &BytesN::from_array(&s.env, &[7; 32]),
         &(NOW + DAY),
+        &s.note(),
     );
     assert_eq!(
         s.claim(id, WALLET_1, &FIRST_NULLIFIER, &s.first()),
@@ -304,13 +327,19 @@ fn create_rejects_bad_input() {
 
     let mut twice = codes.clone();
     twice.push_back(codes.last_unchecked());
-    assert_eq!(s.try_create(AMOUNT, &twice, end), Err(Error::DuplicateCode));
+    assert_eq!(
+        s.try_create(AMOUNT, &twice, end),
+        Err(Error::CodesNotSorted)
+    );
 }
 
 #[test]
 fn unknown_payout_is_reported() {
     let s = setup();
-    assert!(matches!(s.client.try_payout(&9), Err(Ok(Error::PayoutNotFound))));
+    assert!(matches!(
+        s.client.try_payout(&9),
+        Err(Ok(Error::PayoutNotFound))
+    ));
     assert_eq!(
         s.claim(9, WALLET_1, &FIRST_NULLIFIER, &s.first()),
         Err(Error::PayoutNotFound)
@@ -329,6 +358,7 @@ fn create_needs_the_senders_authorization() {
         s.codes(),
         s.root(),
         NOW + DAY,
+        s.note(),
     );
     s.client
         .mock_auths(&[MockAuth {
@@ -340,5 +370,42 @@ fn create_needs_the_senders_authorization() {
                 sub_invokes: &[],
             },
         }])
-        .create(&args.0, &args.1, &args.2, &args.3, &args.4, &args.5);
+        .create(
+            &args.0, &args.1, &args.2, &args.3, &args.4, &args.5, &args.6,
+        );
+}
+
+#[test]
+fn note_length_is_limited() {
+    let s = setup();
+    let create = |length: usize| {
+        s.client.try_create(
+            &s.sender,
+            &s.token.address,
+            &AMOUNT,
+            &s.codes(),
+            &s.root(),
+            &(NOW + DAY),
+            &String::from_str(&s.env, &"n".repeat(length)),
+        )
+    };
+    assert!(create(80).is_ok());
+    assert_eq!(create(81), Err(Ok(Error::NoteTooLong)));
+}
+
+#[test]
+fn a_payout_the_sender_cannot_afford_changes_nothing() {
+    let s = setup();
+    let result = s.client.try_create(
+        &s.sender,
+        &s.token.address,
+        &(4 * AMOUNT),
+        &s.codes(),
+        &s.root(),
+        &(NOW + DAY),
+        &s.note(),
+    );
+    assert!(result.is_err());
+    assert_eq!(s.client.latest(), 0);
+    assert_eq!(s.token.balance(&s.sender), 10 * AMOUNT);
 }

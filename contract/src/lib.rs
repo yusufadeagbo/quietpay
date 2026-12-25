@@ -13,33 +13,38 @@ use soroban_sdk::{
     token::TokenClient,
     vec,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, Vec,
+    Address, Bytes, BytesN, Env, String, Vec,
 };
 
 /// The circuit's tree has 8 levels.
 pub const MAX_PEOPLE: u32 = 256;
 /// One person would have no one to blend in with.
 pub const MIN_PEOPLE: u32 = 2;
+/// In bytes.
+pub const MAX_NOTE: u32 = 80;
 const MAX_DURATION: u64 = 90 * 24 * 60 * 60;
 /// Ledgers close every 5 seconds or so. Counting 4 keeps data a little longer.
 const SECONDS_PER_LEDGER: u64 = 4;
 /// root, nullifier, payout and recipient, plus the constant term.
 const VK_IC_LEN: u32 = 5;
 
+/// Starts at 101 because token contracts use low numbers, and an error from the
+/// token would otherwise look like one of these.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Error {
-    PayoutNotFound = 1,
-    BadPeopleCount = 2,
-    BadAmount = 3,
-    BadDeadline = 4,
-    AlreadyClaimed = 5,
-    InvalidProof = 6,
-    PayoutClosed = 7,
-    PayoutStillOpen = 8,
-    NothingToRefund = 9,
-    DuplicateCode = 10,
+    PayoutNotFound = 101,
+    BadPeopleCount = 102,
+    BadAmount = 103,
+    BadDeadline = 104,
+    AlreadyClaimed = 105,
+    InvalidProof = 106,
+    PayoutClosed = 107,
+    PayoutStillOpen = 108,
+    NothingToRefund = 109,
+    CodesNotSorted = 110,
+    NoteTooLong = 111,
 }
 
 /// Groth16 verifying key, fixed when the contract is deployed.
@@ -75,12 +80,14 @@ pub struct Payout {
     /// Unix time. Claims work before it, refunds from then on.
     pub deadline: u64,
     pub refunded: bool,
+    /// What the payout is for. Public.
+    pub note: String,
 }
 
 #[contracttype]
 enum DataKey {
     Vk,
-    NextId,
+    LatestId,
     Payout(u32),
     Codes(u32),
     Claimed(u32, BytesN<32>),
@@ -132,6 +139,7 @@ impl Quietpay {
         codes: Vec<BytesN<32>>,
         root: BytesN<32>,
         deadline: u64,
+        note: String,
     ) -> Result<u32, Error> {
         sender.require_auth();
 
@@ -147,16 +155,19 @@ impl Quietpay {
         if deadline <= now || deadline - now > MAX_DURATION {
             return Err(Error::BadDeadline);
         }
+        if note.len() > MAX_NOTE {
+            return Err(Error::NoteTooLong);
+        }
         // Codes must be in ascending order. That makes duplicates easy to spot
         // (they could only be claimed once) and hides the order of the list.
         for i in 1..people {
             if codes.get_unchecked(i - 1) >= codes.get_unchecked(i) {
-                return Err(Error::DuplicateCode);
+                return Err(Error::CodesNotSorted);
             }
         }
 
-        let id: u32 = env.storage().instance().get(&DataKey::NextId).unwrap_or(1);
-        env.storage().instance().set(&DataKey::NextId, &(id + 1));
+        let id = Self::latest(env.clone()) + 1;
+        env.storage().instance().set(&DataKey::LatestId, &id);
         let payout = Payout {
             sender: sender.clone(),
             token: token.clone(),
@@ -166,6 +177,7 @@ impl Quietpay {
             root,
             deadline,
             refunded: false,
+            note,
         };
         let storage = env.storage().persistent();
         storage.set(&DataKey::Payout(id), &payout);
@@ -258,6 +270,14 @@ impl Quietpay {
         );
         Refunded { id, amount: left }.publish(&env);
         Ok(left)
+    }
+
+    /// The newest payout's id, or 0 if there are none. Ids count up from 1.
+    pub fn latest(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::LatestId)
+            .unwrap_or(0)
     }
 
     pub fn payout(env: Env, id: u32) -> Result<Payout, Error> {
