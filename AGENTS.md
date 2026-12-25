@@ -1,0 +1,31 @@
+# Working on Quietpay
+
+Read [README.md](README.md) first. It covers what the project does, how to run it and what isn't finished.
+
+## Run and check
+
+```bash
+cd web && npm ci && npm run dev                  # the app, on Testnet
+npm run check && npm test                        # types and unit tests
+npx playwright install chromium && npm run test:e2e
+npm run test:live                                # every attack in the README
+cargo test --manifest-path contract/Cargo.toml   # from the repository root
+```
+
+No environment variables or keys are needed. The tests create their own Testnet accounts.
+
+## Where things are
+
+- `circuits/claim.circom`: what a proof shows
+- `contract/src/lib.rs`: the contract
+- `web/src/lib/field.ts`: pay codes, the Merkle tree and hashing
+- `web/src/lib/prove.ts`: makes a proof
+- `web/src/lib/chain.ts`: everything that talks to Stellar
+- `web/src/lib/signer.ts`: the test account and Freighter
+
+## These must match
+
+- `payoutInput` and `recipientInput` in `field.ts`, and `payout_input` and `to_field` in the contract
+- The error numbers in `chain.ts`, and `Error` in the contract
+- `DEPTH` in `field.ts`, `Claim(8)` in the circuit, and `MAX_PEOPLE` in the contract
+- `contract/src/fixtures.rs` is generated. Run `npm run fixtures` after changing the circuit or its setup

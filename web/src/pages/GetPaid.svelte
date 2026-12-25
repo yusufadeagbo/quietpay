@@ -1,5 +1,6 @@
 <script lang="ts">
   import CopyBox from "../components/CopyBox.svelte";
+  import Inbox from "../components/Inbox.svelte";
   import Problem from "../components/Problem.svelte";
   import { formatPayCode, payCode } from "../lib/field.ts";
   import { message } from "../lib/format.ts";
@@ -32,7 +33,8 @@
   proofs links one of your claims to another.
 </p>
 <div class="mt-6"><CopyBox value={formatPayCode(payCode(secret))} label="Your pay code" /></div>
-<p class="text-soft mt-4">When they've paid, they'll send you a link to claim your money.</p>
+
+<Inbox {secret} />
 
 <section class="sheet mt-10">
   <h2 class="text-xl font-bold">Back up your key</h2>

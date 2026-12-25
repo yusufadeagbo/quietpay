@@ -53,6 +53,18 @@ describe("merkle tree", () => {
     }
   });
 
+  it("treats missing people as zeros", async () => {
+    const { poseidon2 } = await import("poseidon-lite");
+    for (const count of [1, 2, 3, 100, MAX_PEOPLE]) {
+      const codes = Array.from({ length: count }, (_, i) => BigInt(i + 1));
+      let row = [...codes, ...Array<bigint>(MAX_PEOPLE - count).fill(0n)];
+      while (row.length > 1) {
+        row = row.flatMap((left, i) => (i % 2 ? [] : [poseidon2([left, row[i + 1]])]));
+      }
+      expect(merkleRoot(codes)).toBe(row[0]);
+    }
+  });
+
   it("has no path for someone who isn't on the list", () => {
     expect(merklePath([payCode(1n), payCode(2n)], payCode(3n))).toBeUndefined();
   });

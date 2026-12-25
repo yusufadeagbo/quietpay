@@ -81,15 +81,28 @@ export function sortCodes(codes: bigint[]): bigint[] {
   return [...codes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+/** The hash of an empty subtree at each level, worked out once when needed. */
+let emptyHashes: bigint[] | undefined;
+
+function emptyAt(level: number): bigint {
+  if (!emptyHashes) {
+    emptyHashes = [0n];
+    for (let i = 0; i < DEPTH; i++) emptyHashes.push(poseidon2([emptyHashes[i], emptyHashes[i]]));
+  }
+  return emptyHashes[level];
+}
+
+/** Each level of the tree, without the empty part on the right. */
 function levels(codes: bigint[]): bigint[][] {
   if (codes.length > MAX_PEOPLE) throw new Error(`At most ${MAX_PEOPLE} people per payout`);
-  let row = [...codes, ...Array<bigint>(MAX_PEOPLE - codes.length).fill(0n)];
-  const rows = [row];
-  while (row.length > 1) {
+  const rows = [codes];
+  for (let level = 0; level < DEPTH; level++) {
+    const row = rows[level];
     const next: bigint[] = [];
-    for (let i = 0; i < row.length; i += 2) next.push(poseidon2([row[i], row[i + 1]]));
-    row = next;
-    rows.push(row);
+    for (let i = 0; i < row.length; i += 2) {
+      next.push(poseidon2([row[i], row[i + 1] ?? emptyAt(level)]));
+    }
+    rows.push(next);
   }
   return rows;
 }
@@ -112,7 +125,7 @@ export function merklePath(codes: bigint[], code: bigint): MerklePath | undefine
   const siblings: bigint[] = [];
   const sides: number[] = [];
   for (let depth = 0; depth < DEPTH; depth++) {
-    siblings.push(rows[depth][index ^ 1]);
+    siblings.push(rows[depth][index ^ 1] ?? emptyAt(depth));
     sides.push(index & 1);
     index >>= 1;
   }

@@ -3,21 +3,23 @@
 
   import CopyBox from "../components/CopyBox.svelte";
   import Problem from "../components/Problem.svelte";
+  import { currencyOf } from "../lib/assets.ts";
   import {
-    ensureWallet,
+    acceptCurrency,
+    checkRecipient,
     getCodes,
     getPayout,
     isClaimed,
     newFundedAccount,
     refundPayout,
     submitClaim,
-    XLM_TOKEN,
     type Payout
   } from "../lib/chain.ts";
   import { CONTRACT_ID } from "../lib/deployment.ts";
-  import { nullifierFor, payCode, payoutInput } from "../lib/field.ts";
-  import { formatTime, formatXlm, message, transactionUrl } from "../lib/format.ts";
+  import { merkleRoot, nullifierFor, payCode, payoutInput } from "../lib/field.ts";
+  import { formatMoney, formatTime, message, transactionUrl } from "../lib/format.ts";
   import { proveClaim } from "../lib/prove.ts";
+  import { keypairSigner } from "../lib/signer.ts";
   import { loadSecret } from "../lib/store.ts";
 
   let { id }: { id: number } = $props();
@@ -36,6 +38,8 @@
 
   const secret = loadSecret();
   const onList = $derived(secret !== undefined && codes.includes(payCode(secret)));
+  const currency = $derived(payout && currencyOf(payout.token));
+  const broken = $derived(payout !== undefined && merkleRoot(codes) !== payout.root);
   const closed = $derived(payout !== undefined && now >= payout.deadline);
   const validWallet = $derived(
     StrKey.isValidEd25519PublicKey(wallet.trim()) || StrKey.isValidContract(wallet.trim())
@@ -79,14 +83,17 @@
   const makeWallet = () =>
     run("Making a wallet…", async () => {
       const keypair = await newFundedAccount();
+      if (currency) await acceptCurrency(keypair, currency);
       wallet = keypair.publicKey();
       walletSecret = keypair.secret();
     });
 
   const claim = () =>
-    run("Making your proof…", async () => {
+    run("Checking the wallet…", async () => {
       if (!payout || secret === undefined) return;
       const recipient = wallet.trim();
+      if (currency) await checkRecipient(recipient, currency);
+      working = "Making your proof…";
       const proof = await proveClaim(
         { secret, codes, root: payout.root, contractId: CONTRACT_ID, payoutId: id, recipient },
         {
@@ -96,23 +103,24 @@
       );
       working = "Sending it to Stellar…";
       // A throwaway account pays the fee, so nothing links the claim to you.
-      const [payer] = await Promise.all([newFundedAccount(), ensureWallet(recipient)]);
+      const payer = keypairSigner(await newFundedAccount());
       paidHash = (await submitClaim(payer, CONTRACT_ID, id, recipient, proof)).hash;
-      await load();
+      // Not read back, because the servers can be a few seconds behind.
+      payout.claimed += 1;
     });
 
   const refund = () =>
     run("Refunding…", async () => {
-      refundHash = (await refundPayout(await newFundedAccount(), CONTRACT_ID, id)).hash;
-      await load();
+      refundHash = (await refundPayout(keypairSigner(await newFundedAccount()), CONTRACT_ID, id)).hash;
+      if (payout) payout.refunded = true;
     });
 </script>
 
-<h1 class="text-3xl font-bold">Payout {id}</h1>
+<h1 class="text-3xl font-bold break-words">{payout?.note || `Payout ${id}`}</h1>
 
 {#if payout}
   <p class="mt-3 text-lg" data-testid="status">
-    <strong>{formatXlm(payout.amount)}{payout.token === XLM_TOKEN ? " XLM" : ""}</strong> each for
+    <strong>{formatMoney(payout.amount, payout.token)}</strong> each for
     {payout.people} people. {payout.claimed} claimed so far.
     {closed ? "Closed" : "Closes"} {formatTime(payout.deadline)}.
   </p>
@@ -127,7 +135,7 @@
   <section class="sheet mt-8">
     {#if paidHash}
       <h2 class="text-ok text-xl font-bold">You've been paid</h2>
-      <p class="mt-2">{formatXlm(payout.amount)} XLM went to <code class="text-sm break-all">{wallet.trim()}</code></p>
+      <p class="mt-2">{formatMoney(payout.amount, payout.token)} went to <code class="text-sm break-all">{wallet.trim()}</code></p>
       <p class="mt-3">
         <a class="text-tint font-semibold underline" href={transactionUrl(paidHash)} target="_blank" rel="noreferrer">See the transaction</a>.
         It shows the wallet and the amount, but not which pay code was used.
@@ -147,13 +155,24 @@
         <p class="text-soft mt-2">Nothing is left in it.</p>
       {:else}
         <p class="text-soft mt-2">
-          {formatXlm(payout.amount * BigInt(unclaimed))} XLM wasn't claimed. Anyone can send it back to the payer.
+          {formatMoney(payout.amount * BigInt(unclaimed), payout.token)} wasn't claimed. Anyone can send it back to the payer.
         </p>
         <button class="button mt-4" onclick={refund} disabled={!!working}>{working || "Refund the payer"}</button>
       {/if}
     {:else if alreadyClaimed}
       <h2 class="text-xl font-bold">You've already claimed this one</h2>
       <p class="text-soft mt-2">Each person can claim once per payout.</p>
+    {:else if broken}
+      <h2 class="text-xl font-bold">This payout was set up incorrectly</h2>
+      <p class="text-soft mt-2">
+        Its list doesn't match its lock, so nobody can claim from it. The money goes back to the payer
+        after the deadline.
+      </p>
+    {:else if onList && !currency}
+      <h2 class="text-xl font-bold">Unknown currency</h2>
+      <p class="text-soft mt-2">
+        This payout doesn't use XLM or Circle's USDC, so it may be worthless or a scam. This app won't claim it.
+      </p>
     {:else if onList}
       <h2 class="text-xl font-bold">You're on the list</h2>
       <p class="text-soft mt-2">
@@ -164,7 +183,7 @@
         <input id="wallet" class="field font-mono text-sm" bind:value={wallet} oninput={() => (walletSecret = "")} autocomplete="off" spellcheck="false" placeholder="G…" disabled={!!working} />
         {#if wallet.trim() && !validWallet}<p class="text-bad mt-2">That isn't a Stellar address.</p>{/if}
         <div class="mt-4 flex flex-wrap gap-3">
-          <button class="button" disabled={!validWallet || !!working}>{working || `Claim ${formatXlm(payout.amount)} XLM`}</button>
+          <button class="button" disabled={!validWallet || !!working}>{working || `Claim ${formatMoney(payout.amount, payout.token)}`}</button>
           {#if !wallet}<button type="button" class="button-quiet" onclick={makeWallet} disabled={!!working}>Make me a new wallet</button>{/if}
         </div>
       </form>

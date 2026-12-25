@@ -1,40 +1,49 @@
 import {
   Account,
   Address,
+  Asset,
   BASE_FEE,
   Contract,
   Keypair,
-  Networks,
-  TransactionBuilder,
   nativeToScVal,
+  Networks,
+  Operation,
   rpc,
   scValToNative,
+  type Transaction,
+  TransactionBuilder,
   xdr
 } from "@stellar/stellar-sdk";
 
+import type { Currency } from "./assets.ts";
 import { fromBytes, toBytes32, toHex } from "./field.ts";
 import type { ClaimProof } from "./prove.ts";
+import { keypairSigner, type Signer, WalletError } from "./signer.ts";
 
-export const RPC_URL = "https://soroban-testnet.stellar.org";
+const RPC_URL = "https://soroban-testnet.stellar.org";
 const FRIENDBOT_URL = "https://friendbot.stellar.org";
-const PASSPHRASE = Networks.TESTNET;
 
-/** Testnet XLM, as a token contract. */
-export const XLM_TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
-export const STROOPS = 10_000_000n;
+/** The smallest unit is a ten-millionth, for XLM and USDC alike. */
+export const UNIT = 10_000_000n;
 
-/** Must match `Error` in the contract. */
+const TOKEN_BALANCE_TOO_LOW = 10;
+const TOKEN_TRUSTLINE_MISSING = 13;
+
+/** Ours start at 101 and must match `Error` in the contract. */
 const ERRORS: Record<number, string> = {
-  1: "There's no payout with this number.",
-  2: "A payout needs between 2 and 256 people.",
-  3: "The amount must be more than zero.",
-  4: "The deadline must be within the next 90 days.",
-  5: "This pay code was already used to claim this payout.",
-  6: "The proof was rejected.",
-  7: "This payout has closed.",
-  8: "This payout is still open, so it can't be refunded yet.",
-  9: "There's nothing left to refund.",
-  10: "The same pay code is in the list twice."
+  [TOKEN_BALANCE_TOO_LOW]: "The account doesn't have enough money for this.",
+  [TOKEN_TRUSTLINE_MISSING]: "One of the accounts isn't set up to hold this currency.",
+  101: "There's no payout with this number.",
+  102: "A payout needs between 2 and 256 people.",
+  103: "The amount must be more than zero.",
+  104: "The deadline must be within the next 90 days.",
+  105: "This pay code was already used to claim this payout.",
+  106: "The proof was rejected.",
+  107: "This payout has closed.",
+  108: "This payout is still open, so it can't be refunded yet.",
+  109: "There's nothing left to refund.",
+  110: "The pay codes are out of order, or one is in the list twice.",
+  111: "The label is too long."
 };
 
 export interface Payout {
@@ -48,6 +57,7 @@ export interface Payout {
   /** Unix seconds. */
   deadline: number;
   refunded: boolean;
+  note: string;
 }
 
 export interface Receipt {
@@ -56,24 +66,24 @@ export interface Receipt {
 }
 
 export class ChainError extends Error {
+  override name = "ChainError";
   readonly code?: number;
 
   constructor(message: string, code?: number) {
     super(message);
-    this.name = "ChainError";
     this.code = code;
   }
 }
 
 /** Turns an RPC or contract failure into something a person can act on. */
-export function explain(error: unknown): ChainError {
-  if (error instanceof ChainError) return error;
+export function explain(error: unknown): Error {
+  if (error instanceof ChainError || error instanceof WalletError) return error;
   const text = error instanceof Error ? error.message : String(error);
   const code = Number(/Error\(Contract, #(\d+)\)/.exec(text)?.[1]);
-  if (text.includes("balance is not sufficient") || text.includes("resulting balance")) {
-    return new ChainError("The account doesn't have enough money for this.");
-  }
   if (code in ERRORS) return new ChainError(ERRORS[code], code);
+  if (/account not found/i.test(text)) {
+    return new ChainError("This account doesn't exist on Testnet yet.");
+  }
   if (/fetch|network|timeout|socket/i.test(text)) {
     return new ChainError("Couldn't reach the Stellar network. Check your connection and retry.");
   }
@@ -83,36 +93,46 @@ export function explain(error: unknown): ChainError {
 const server = new rpc.Server(RPC_URL);
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Repeats a read-only request when the connection fails. */
+const isMissing = (error: unknown) => /not found/i.test(String(error));
+
+/**
+ * Repeats a request that is safe to repeat. The public servers are sometimes a
+ * few seconds apart, so "not found" isn't believed the first time either.
+ */
 async function retry<T>(request: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await request();
     } catch (error) {
-      if (attempt === 5) throw error;
-      await wait(500 * attempt);
+      if (attempt === (isMissing(error) ? 4 : 6)) throw error;
+      await wait(isMissing(error) ? 1500 : 500 * attempt);
     }
   }
 }
+
+/** The account's sequence number was out of date, so nothing happened. */
+class StaleAccountError extends Error {}
 
 const bytes = (value: Uint8Array) => nativeToScVal(value, { type: "bytes" });
 const address = (value: string) => new Address(value).toScVal();
 const u32 = (value: number) => nativeToScVal(value, { type: "u32" });
 
-function build(source: Account, contractId: string, method: string, args: xdr.ScVal[]) {
-  return new TransactionBuilder(source, { fee: BASE_FEE, networkPassphrase: PASSPHRASE })
-    .addOperation(new Contract(contractId).call(method, ...args))
-    .setTimeout(60)
-    .build();
+function build(source: Account, operations: xdr.Operation[]): Transaction {
+  const builder = new TransactionBuilder(source, {
+    fee: BASE_FEE,
+    networkPassphrase: Networks.TESTNET
+  });
+  for (const operation of operations) builder.addOperation(operation);
+  // Long enough to read and approve the payment in a wallet.
+  return builder.setTimeout(180).build();
 }
 
 /** Calls a read-only method. Nothing is sent and no account is needed. */
-async function read(contractId: string, method: string, args: xdr.ScVal[]): Promise<unknown> {
+async function read(contractId: string, method: string, args: xdr.ScVal[] = []): Promise<unknown> {
   try {
     const source = new Account(Keypair.random().publicKey(), "0");
-    const result = await retry(() =>
-      server.simulateTransaction(build(source, contractId, method, args))
-    );
+    const transaction = build(source, [new Contract(contractId).call(method, ...args)]);
+    const result = await retry(() => server.simulateTransaction(transaction));
     if (rpc.Api.isSimulationError(result)) throw new Error(result.error);
     if (!result.result) throw new Error("the contract returned nothing");
     return scValToNative(result.result.retval);
@@ -121,73 +141,104 @@ async function read(contractId: string, method: string, args: xdr.ScVal[]): Prom
   }
 }
 
-async function send(
-  signer: Keypair,
-  contractId: string,
-  method: string,
-  args: xdr.ScVal[]
+/** Signs and submits a transaction, then waits for its result. */
+async function submit(signer: Signer, transaction: Transaction): Promise<Receipt> {
+  const signed = await signer.sign(transaction);
+  const hash = toHex(signed.hash());
+
+  // A signed transaction only counts once, so sending it again after a dropped
+  // connection is safe.
+  const sent = await retry(() => server.sendTransaction(signed));
+  if (sent.status === "ERROR") {
+    if (sent.errorResult?.result.type === "txBadSeq") throw new StaleAccountError();
+    throw new Error("the transaction was not accepted");
+  }
+
+  for (let i = 0; i < 40; i++) {
+    const result = await retry(() => server.getTransaction(hash));
+    if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      return { hash, value: result.returnValue && scValToNative(result.returnValue) };
+    }
+    if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
+      throw new Error("the transaction failed");
+    }
+    await wait(1500);
+  }
+  throw new ChainError(`Still waiting for transaction ${hash}. Check it before retrying.`);
+}
+
+/** Builds, signs and submits, starting over if the account was out of date. */
+async function execute(
+  signer: Signer,
+  operation: xdr.Operation,
+  prepare: (transaction: Transaction) => Promise<Transaction> = async (it) => it
 ): Promise<Receipt> {
   try {
-    const source = await retry(() => server.getAccount(signer.publicKey()));
-    const transaction = await retry(() =>
-      server.prepareTransaction(
-        build(new Account(source.accountId(), source.sequenceNumber()), contractId, method, args)
-      )
-    );
-    transaction.sign(signer);
-    const hash = toHex(transaction.hash());
-
-    // The signed transaction can only count once, so sending it again after a
-    // dropped connection is safe.
-    const sent = await retry(() => server.sendTransaction(transaction));
-    if (sent.status === "ERROR") throw new Error("the transaction was not accepted");
-
-    for (let i = 0; i < 40; i++) {
-      const result = await retry(() => server.getTransaction(hash));
-      if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-        return { hash, value: result.returnValue && scValToNative(result.returnValue) };
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { accountId, sequenceNumber } = await retry(async () => {
+          const account = await server.getAccount(signer.address);
+          return { accountId: account.accountId(), sequenceNumber: account.sequenceNumber() };
+        });
+        // Rebuilt for each try, because building moves the sequence number on.
+        const transaction = await retry(() =>
+          prepare(build(new Account(accountId, sequenceNumber), [operation]))
+        );
+        return await submit(signer, transaction);
+      } catch (error) {
+        if (!(error instanceof StaleAccountError)) throw error;
+        if (attempt === 3) throw new Error("network: the servers are out of step");
+        await wait(5000);
       }
-      if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
-        throw new Error("the transaction failed");
-      }
-      await wait(1500);
     }
-    throw new ChainError(`Still waiting for transaction ${hash}. Check it before retrying.`);
   } catch (error) {
     throw explain(error);
   }
 }
 
+function call(
+  signer: Signer,
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[]
+): Promise<Receipt> {
+  return execute(signer, new Contract(contractId).call(method, ...args), (transaction) =>
+    server.prepareTransaction(transaction)
+  );
+}
+
 export interface NewPayout {
-  /** In stroops, for each person. */
+  currency: Currency;
+  /** For each person, in the smallest unit. */
   amount: bigint;
   /** In ascending order. */
   codes: bigint[];
   root: bigint;
   /** Unix seconds. */
   deadline: number;
-  token?: string;
+  note: string;
 }
 
 export async function createPayout(
-  sender: Keypair,
+  sender: Signer,
   contractId: string,
   payout: NewPayout
 ): Promise<Receipt & { id: number }> {
-  const receipt = await send(sender, contractId, "create", [
-    address(sender.publicKey()),
-    address(payout.token ?? XLM_TOKEN),
+  const receipt = await call(sender, contractId, "create", [
+    address(sender.address),
+    address(payout.currency.contract),
     nativeToScVal(payout.amount, { type: "i128" }),
     xdr.ScVal.scvVec(payout.codes.map((code) => bytes(toBytes32(code)))),
     bytes(toBytes32(payout.root)),
-    nativeToScVal(BigInt(payout.deadline), { type: "u64" })
+    nativeToScVal(BigInt(payout.deadline), { type: "u64" }),
+    nativeToScVal(payout.note, { type: "string" })
   ]);
   return { ...receipt, id: Number(receipt.value) };
 }
 
 /** `payer` only pays the network fee. It has no say in who gets the money. */
 export function submitClaim(
-  payer: Keypair,
+  payer: Signer,
   contractId: string,
   id: number,
   recipient: string,
@@ -195,7 +246,7 @@ export function submitClaim(
 ): Promise<Receipt> {
   const field = (name: string, value: Uint8Array) =>
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(name), val: bytes(value) });
-  return send(payer, contractId, "claim", [
+  return call(payer, contractId, "claim", [
     u32(id),
     address(recipient),
     bytes(proof.nullifier),
@@ -203,27 +254,25 @@ export function submitClaim(
   ]);
 }
 
-export function refundPayout(payer: Keypair, contractId: string, id: number): Promise<Receipt> {
-  return send(payer, contractId, "refund", [u32(id)]);
+export function refundPayout(payer: Signer, contractId: string, id: number): Promise<Receipt> {
+  return call(payer, contractId, "refund", [u32(id)]);
 }
 
 export async function getPayout(contractId: string, id: number): Promise<Payout> {
-  const raw = (await read(contractId, "payout", [u32(id)])) as {
-    sender: string;
-    token: string;
-    amount: bigint;
-    people: number;
-    claimed: number;
-    root: Uint8Array;
-    deadline: bigint;
-    refunded: boolean;
-  };
+  const raw = (await read(contractId, "payout", [u32(id)])) as Omit<
+    Payout,
+    "id" | "root" | "deadline"
+  > & { root: Uint8Array; deadline: bigint };
   return { ...raw, id, root: fromBytes(raw.root), deadline: Number(raw.deadline) };
 }
 
 export async function getCodes(contractId: string, id: number): Promise<bigint[]> {
   const raw = (await read(contractId, "codes", [u32(id)])) as Uint8Array[];
   return raw.map(fromBytes);
+}
+
+export async function getLatestId(contractId: string): Promise<number> {
+  return (await read(contractId, "latest")) as number;
 }
 
 export async function isClaimed(
@@ -235,47 +284,113 @@ export async function isClaimed(
   return (await read(contractId, "is_claimed", args)) as boolean;
 }
 
-/** A new Testnet account with free test money. */
-export async function newFundedAccount(): Promise<Keypair> {
-  const keypair = Keypair.random();
-  await fund(keypair.publicKey());
-  return keypair;
+/** What an account holds, or undefined if it can't hold this currency yet. */
+export async function getBalance(owner: string, currency: Currency): Promise<bigint | undefined> {
+  try {
+    return (await read(currency.contract, "balance", [address(owner)])) as bigint;
+  } catch (error) {
+    if (error instanceof ChainError && error.code === TOKEN_TRUSTLINE_MISSING) return undefined;
+    throw error;
+  }
 }
 
-export async function fund(publicKey: string): Promise<void> {
+/** Gives a Testnet account free test XLM, creating it if needed. */
+async function fund(publicKey: string): Promise<void> {
+  await retry(async () => {
+    const response = await fetch(`${FRIENDBOT_URL}?addr=${publicKey}`);
+    // 400 means the account already has its money, which is fine on a retry.
+    if (!response.ok && response.status !== 400) {
+      throw new Error(`network: friendbot answered ${response.status}`);
+    }
+  });
+}
+
+/** A new Testnet account with free test XLM. */
+export async function newFundedAccount(): Promise<Keypair> {
   try {
-    await retry(async () => {
-      const response = await fetch(`${FRIENDBOT_URL}?addr=${publicKey}`);
-      // 400 means the account already has its money, which is fine on a retry.
-      if (!response.ok && response.status !== 400) {
-        throw new Error(`network: friendbot answered ${response.status}`);
-      }
-    });
-    await retry(() => server.getAccount(publicKey));
+    const keypair = Keypair.random();
+    await fund(keypair.publicKey());
+    if (!(await exists(() => server.getAccount(keypair.publicKey())))) {
+      throw new Error("network: the new account hasn't arrived yet");
+    }
+    return keypair;
   } catch (error) {
     throw explain(error);
   }
 }
 
-/** XLM balance in stroops. */
-export async function getBalance(publicKey: string): Promise<bigint> {
-  return (await read(XLM_TOKEN, "balance", [address(publicKey)])) as bigint;
+async function exists(request: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await retry(request);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+}
+
+const hasTrustline = (publicKey: string, asset: Asset) =>
+  exists(() => server.getTrustline(publicKey, asset));
+
+/** Lets one of our own accounts hold `currency`. XLM needs no setup. */
+export async function acceptCurrency(keypair: Keypair, currency: Currency): Promise<void> {
+  if (currency.asset.isNative()) return;
+  const signer = keypairSigner(keypair);
+  try {
+    if (await hasTrustline(keypair.publicKey(), currency.asset)) return;
+    await execute(signer, Operation.changeTrust({ asset: currency.asset }));
+  } catch (error) {
+    throw explain(error);
+  }
 }
 
 /**
- * Creates the wallet on Testnet if it doesn't exist yet, since an account has to
- * exist before it can receive XLM.
+ * Checks that a wallet can receive `currency`, before anyone spends time on a
+ * proof. A missing Testnet account is created, because it needs to exist first.
  */
-export async function ensureWallet(wallet: string): Promise<void> {
+export async function checkRecipient(wallet: string, currency: Currency): Promise<void> {
+  // Contract wallets hold balances inside the token, so they need no setup.
   if (!wallet.startsWith("G")) return;
   try {
-    await retry(() =>
-      server.getAccount(wallet).catch((error: unknown) => {
-        if (/not found/i.test(String(error))) return fund(wallet);
-        throw error;
-      })
-    );
+    if (currency.asset.isNative()) {
+      if (!(await exists(() => server.getAccount(wallet)))) await fund(wallet);
+      return;
+    }
+    if (wallet !== currency.asset.getIssuer() && !(await hasTrustline(wallet, currency.asset))) {
+      throw new ChainError(
+        `This wallet can't receive ${currency.code} yet. Add ${currency.code} in the wallet first, or use another one.`
+      );
+    }
   } catch (error) {
     throw explain(error);
   }
+}
+
+/** Swaps test XLM on Stellar's exchange until the account holds `needed`. */
+export async function topUp(keypair: Keypair, currency: Currency, needed: bigint): Promise<void> {
+  const have = (await getBalance(keypair.publicKey(), currency)) ?? 0n;
+  if (currency.asset.isNative() || have >= needed) return;
+  await acceptCurrency(keypair, currency);
+  const signer = keypairSigner(keypair);
+  try {
+    const operation = Operation.pathPaymentStrictReceive({
+      sendAsset: Asset.native(),
+      // Whatever the swap doesn't use stays in the account.
+      sendMax: "9000",
+      destination: keypair.publicKey(),
+      destAsset: currency.asset,
+      destAmount: toDecimal(needed - have),
+      path: []
+    });
+    await execute(signer, operation);
+  } catch {
+    throw new ChainError(
+      `Couldn't get enough test ${currency.code} for this. Try a smaller amount, or use XLM.`
+    );
+  }
+}
+
+/** An amount in the smallest unit as a plain decimal, like "12.5000000". */
+export function toDecimal(amount: bigint): string {
+  return `${amount / UNIT}.${(amount % UNIT).toString().padStart(7, "0")}`;
 }

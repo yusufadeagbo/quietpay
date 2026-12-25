@@ -1,18 +1,25 @@
-import { STROOPS } from "./chain.ts";
+import { currencyOf } from "./assets.ts";
+import { UNIT } from "./chain.ts";
 
-/** Stroops as XLM, without trailing zeros. */
-export function formatXlm(stroops: bigint): string {
-  const whole = (stroops / STROOPS).toLocaleString("en-US");
-  const rest = (stroops % STROOPS).toString().padStart(7, "0").replace(/0+$/, "");
+/** An amount without trailing zeros, like "1,234.5". */
+export function formatAmount(amount: bigint): string {
+  const whole = (amount / UNIT).toLocaleString("en-US");
+  const rest = (amount % UNIT).toString().padStart(7, "0").replace(/0+$/, "");
   return rest ? `${whole}.${rest}` : whole;
 }
 
-/** Reads an amount of XLM exactly, without rounding. */
-export function parseXlm(text: string): bigint | undefined {
+/** An amount with its currency. Unknown tokens may use different decimals. */
+export function formatMoney(amount: bigint, token: string): string {
+  const currency = currencyOf(token);
+  return currency ? `${formatAmount(amount)} ${currency.code}` : `${amount} units of ${token}`;
+}
+
+/** Reads an amount exactly, without rounding. */
+export function parseAmount(text: string): bigint | undefined {
   const match = /^(\d{1,12})(?:\.(\d{1,7}))?$/.exec(text.trim());
   if (!match) return undefined;
-  const stroops = BigInt(match[1]) * STROOPS + BigInt((match[2] ?? "").padEnd(7, "0"));
-  return stroops > 0n ? stroops : undefined;
+  const amount = BigInt(match[1]) * UNIT + BigInt((match[2] ?? "").padEnd(7, "0"));
+  return amount > 0n ? amount : undefined;
 }
 
 export function formatTime(unixSeconds: number): string {
