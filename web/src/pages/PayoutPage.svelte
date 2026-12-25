@@ -13,18 +13,26 @@
     getPayout,
     isClaimed,
     newFundedAccount,
+    now as networkNow,
     refundPayout,
     submitClaim,
     type Payout
   } from "../lib/chain.ts";
-  import { CONTRACT_ID } from "../lib/deployment.ts";
+  import { loadCircuit } from "../lib/circuit.ts";
   import { merkleRoot, nullifierFor, payCode, payoutInput } from "../lib/field.ts";
-  import { formatMoney, formatTime, message, transactionUrl } from "../lib/format.ts";
+  import { formatMoney, formatTime, message, payoutTitle, transactionUrl } from "../lib/format.ts";
   import { proveClaim } from "../lib/prove.ts";
   import { keypairSigner } from "../lib/signer.ts";
-  import { loadSecret } from "../lib/store.ts";
+  import {
+    claimedTo,
+    loadSecret,
+    madeWallets,
+    previousSecret,
+    rememberClaim,
+    saveWallet
+  } from "../lib/store.ts";
 
-  let { id }: { id: number } = $props();
+  let { contract, id }: { contract: string; id: number } = $props();
 
   const STEPS = [
     { doing: "Checking the wallet…", text: "Check the wallet" },
@@ -35,7 +43,7 @@
   let payout = $state<Payout>();
   let codes = $state<bigint[]>([]);
   let alreadyClaimed = $state(false);
-  let now = $state(Date.now() / 1000);
+  let now = $state(networkNow());
 
   let wallet = $state("");
   let walletSecret = $state("");
@@ -44,8 +52,11 @@
   let paidHash = $state("");
   let refundHash = $state("");
 
-  const secret = loadSecret();
+  // The current key, or the one it replaced if only that one is on the list.
+  const keys = [loadSecret(), previousSecret()].filter((key) => key !== undefined);
+  const secret = $derived(keys.find((key) => codes.includes(payCode(key))) ?? keys[0]);
   const onList = $derived(secret !== undefined && codes.includes(payCode(secret)));
+  const sentTo = $derived(claimedTo({ contract, id }));
   const currency = $derived(payout && currencyOf(payout.token));
   const broken = $derived(payout !== undefined && merkleRoot(codes) !== payout.root);
   const closed = $derived(payout !== undefined && now >= payout.deadline);
@@ -58,12 +69,12 @@
   async function load() {
     problem = "";
     try {
-      const [details, list] = await Promise.all([getPayout(CONTRACT_ID, id), getCodes(CONTRACT_ID, id)]);
-      if (secret !== undefined) {
-        const nullifier = nullifierFor(secret, await payoutInput(CONTRACT_ID, id));
-        alreadyClaimed = await isClaimed(CONTRACT_ID, id, nullifier);
-      }
+      const [details, list] = await Promise.all([getPayout(contract, id), getCodes(contract, id)]);
       codes = list;
+      if (secret !== undefined) {
+        const nullifier = nullifierFor(secret, await payoutInput(contract, id));
+        alreadyClaimed = await isClaimed(contract, id, nullifier);
+      }
       payout = details;
     } catch (error) {
       problem = message(error);
@@ -72,7 +83,7 @@
 
   $effect(() => {
     void load();
-    const timer = setInterval(() => (now = Date.now() / 1000), 5000);
+    const timer = setInterval(() => (now = networkNow()), 5000);
     return () => clearInterval(timer);
   });
 
@@ -92,6 +103,7 @@
   const makeWallet = () =>
     run("Making a wallet…", async () => {
       const keypair = await newFundedAccount();
+      saveWallet(keypair);
       if (currency) await acceptCurrency(keypair, currency);
       wallet = keypair.publicKey();
       walletSecret = keypair.secret();
@@ -101,26 +113,24 @@
     run(STEPS[0].doing, async () => {
       if (!payout || secret === undefined) return;
       const recipient = wallet.trim();
-      if (currency) await checkRecipient(recipient, currency);
+      if (currency) await checkRecipient(recipient, currency, payout.amount);
       working = STEPS[1].doing;
       const proof = await proveClaim(
-        { secret, codes, root: payout.root, contractId: CONTRACT_ID, payoutId: id, recipient },
-        {
-          wasm: new URL("circuit/claim.wasm", document.baseURI).href,
-          zkey: new URL("circuit/claim.zkey", document.baseURI).href
-        }
+        { secret, codes, root: payout.root, contractId: contract, payoutId: id, recipient },
+        await loadCircuit()
       );
       working = STEPS[2].doing;
       // A throwaway account pays the fee, so nothing links the claim to you.
       const payer = keypairSigner(await newFundedAccount());
-      paidHash = (await submitClaim(payer, CONTRACT_ID, id, recipient, proof)).hash;
+      rememberClaim({ contract, id }, recipient);
+      paidHash = (await submitClaim(payer, contract, id, recipient, proof)).hash;
       // Not read back, because the servers can be a few seconds behind.
       payout.claimed += 1;
     });
 
   const refund = () =>
     run("Refunding…", async () => {
-      refundHash = (await refundPayout(keypairSigner(await newFundedAccount()), CONTRACT_ID, id)).hash;
+      refundHash = (await refundPayout(keypairSigner(await newFundedAccount()), contract, id)).hash;
       if (payout) payout.refunded = true;
     });
 </script>
@@ -128,7 +138,7 @@
 {#if payout}
   <div class="grid items-start gap-x-16 gap-y-10 lg:grid-cols-[1fr_27rem] lg:grid-rows-[auto_1fr]">
     <div>
-      <h1 class="break-words">{payout.note || `Payout ${id}`}</h1>
+      <h1 class="break-words">{payoutTitle(payout)}</h1>
       <p class="mt-5 max-w-xl text-lg" data-testid="status">
         <strong>{formatMoney(payout.amount, payout.token)}</strong> each for {payout.people} people.
         {payout.claimed} claimed so far. {closed ? "Closed" : "Closes"} {formatTime(payout.deadline)}.
@@ -149,7 +159,7 @@
         </p>
         {#if walletSecret}
           <h3 class="mt-7">Save your new wallet's secret key</h3>
-          <p class="mt-1 mb-4">You need it to use the money. It isn't stored here.</p>
+          <p class="mt-1 mb-4">You need it to use the money. A copy stays in this browser, under Get paid.</p>
           <CopyBox value={walletSecret} label="Wallet secret key" />
         {/if}
       {:else if closed}
@@ -167,7 +177,14 @@
         {/if}
       {:else if alreadyClaimed}
         <h2>You've already claimed this one</h2>
-        <p class="text-soft mt-3">Each person can claim once per payout.</p>
+        {#if sentTo}
+          <p class="mt-3">The money went to <code class="text-[0.9375rem] break-all">{sentTo}</code></p>
+          {#if madeWallets().some((it) => it.publicKey() === sentTo)}
+            <p class="mt-3">You made that wallet here. Its secret key is under <a class="text-link" href="#/get-paid">Get paid</a>.</p>
+          {/if}
+        {:else}
+          <p class="text-soft mt-3">Each person can claim once per payout. If this wasn't you, someone else has your key.</p>
+        {/if}
       {:else if broken}
         <h2>This payout was set up incorrectly</h2>
         <p class="text-soft mt-3">
@@ -187,7 +204,10 @@
           <label class="label" for="wallet">Wallet address</label>
           <input id="wallet" class="field font-mono text-[0.9375rem]" bind:value={wallet} oninput={() => (walletSecret = "")} autocomplete="off" spellcheck="false" placeholder="G…" disabled={!!working} />
           {#if wallet.trim() && !validWallet}<p class="text-bad mt-2 font-medium">That isn't a Stellar address.</p>{/if}
-          <p class="mt-3">Use one that isn't connected to you, or the payout won't stay private.</p>
+          <p class="mt-3">
+            Use one that isn't connected to you, or the payout won't stay private. Don't use an exchange's
+            deposit address. Those need a memo, which this can't add, so the money could be lost.
+          </p>
           {#if step >= 0}
             <ol class="mt-6 space-y-2" aria-label="Progress">
               {#each STEPS as { text }, i (text)}

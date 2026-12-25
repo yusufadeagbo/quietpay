@@ -4,7 +4,7 @@ import { USDC, XLM } from "../../src/lib/assets.ts";
 import type { Payout } from "../../src/lib/chain.ts";
 import * as chain from "../../src/lib/chain.ts";
 import { merkleRoot, payCode, sortCodes } from "../../src/lib/field.ts";
-import { findMyPayouts, SCAN_LIMIT } from "../../src/lib/inbox.ts";
+import { findPayouts, SCAN_LIMIT } from "../../src/lib/inbox.ts";
 
 vi.mock("../../src/lib/chain.ts", { spy: true });
 
@@ -39,7 +39,8 @@ function onChain(...payouts: Fake[]) {
   }));
 }
 
-const find = async () => (await findMyPayouts(CONTRACT, ME)).map(({ id }) => id);
+const search = (secrets = [ME]) => findPayouts([CONTRACT], secrets);
+const find = async () => (await search()).found.map(({ payout }) => payout.id);
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -60,7 +61,20 @@ it("asks the same things about every open payout", async () => {
   expect(chain.isClaimed).toHaveBeenCalledTimes(3);
 });
 
-it("only looks at recent payouts", async () => {
+it("looks through older payouts on request, without gaps", async () => {
   onChain(...Array.from({ length: SCAN_LIMIT + 5 }, () => ({})));
-  expect(await find()).toHaveLength(SCAN_LIMIT);
+  const first = await search();
+  expect(first.found).toHaveLength(SCAN_LIMIT);
+  const second = await first.older!();
+  expect(second.found.map(({ payout }) => payout.id)).toEqual([5, 4, 3, 2, 1]);
+  expect(second.older).toBeUndefined();
+});
+
+it("also finds payouts for the key that was replaced", async () => {
+  onChain({}, { codes: withoutMe });
+  const { found } = await search([ME, 2n]);
+  expect(found.map(({ payout, secret }) => [payout.id, secret])).toEqual([
+    [2, 2n],
+    [1, ME]
+  ]);
 });

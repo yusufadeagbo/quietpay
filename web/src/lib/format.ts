@@ -22,6 +22,17 @@ export function parseAmount(text: string): bigint | undefined {
   return amount > 0n ? amount : undefined;
 }
 
+/** What the payer called it, without characters that could disguise the text. */
+export function payoutTitle(payout: { note: string; id: number }): string {
+  // Control characters, invisible ones, and ones that reverse the text. The one
+  // that joins emoji stays.
+  const text = payout.note
+    .replace(/\s+/g, " ")
+    .replace(/(?!\u200D)[\p{Cc}\p{Cf}\p{Co}\p{Cn}]/gu, "")
+    .trim();
+  return text || `Payout ${payout.id}`;
+}
+
 export function formatTime(unixSeconds: number): string {
   return new Date(unixSeconds * 1000).toLocaleString(undefined, {
     dateStyle: "medium",

@@ -1,8 +1,8 @@
 import { currencyOf } from "./assets.ts";
-import { getCodes, getLatestId, getPayout, isClaimed, type Payout } from "./chain.ts";
+import { getCodes, getLatestId, getPayout, isClaimed, now, type Payout } from "./chain.ts";
 import { merkleRoot, nullifierFor, payCode, payoutInput } from "./field.ts";
 
-/** How many recent payouts to look through. */
+/** How many payouts to look through at a time. */
 export const SCAN_LIMIT = 40;
 const AT_ONCE = 6;
 
@@ -20,30 +20,56 @@ export async function mapLimited<T, R>(items: T[], task: (item: T) => Promise<R>
   return results;
 }
 
+export interface Found {
+  contract: string;
+  payout: Payout;
+  /** The key that can claim it. */
+  secret: bigint;
+}
+
+export interface Search {
+  found: Found[];
+  /** Call for the next, older payouts. Missing when everything was checked. */
+  older?: () => Promise<Search>;
+}
+
 /**
- * Finds open payouts this person can still claim, newest first. It downloads
- * the public lists and compares them here. Every open payout gets the same
- * requests, so the server can't tell which ones matched.
+ * Finds open payouts these keys can still claim, newest first. It downloads the
+ * public lists and compares them here. Every open payout gets the same requests,
+ * so the server can't tell which ones matched.
  *
  * Anyone can make a payout with someone's code in it, so ones in unknown tokens
  * or with a root that doesn't fit the list are left out.
  */
-export async function findMyPayouts(contractId: string, secret: bigint): Promise<Payout[]> {
-  const latest = await getLatestId(contractId);
-  const ids = Array.from({ length: Math.min(latest, SCAN_LIMIT) }, (_, i) => latest - i);
-  const code = payCode(secret);
+export async function findPayouts(contracts: string[], secrets: bigint[]): Promise<Search> {
+  const latest = await Promise.all(contracts.map(getLatestId));
+  const all = contracts.flatMap((contract, i) =>
+    Array.from({ length: latest[i] }, (_, back) => ({ contract, id: latest[i] - back }))
+  );
+  return searchFrom(all, secrets, 0);
+}
 
-  const found = await mapLimited(ids, async (id) => {
-    const payout = await getPayout(contractId, id);
-    if (Date.now() / 1000 >= payout.deadline) return undefined;
-    const nullifier = nullifierFor(secret, await payoutInput(contractId, id));
+async function searchFrom(
+  all: { contract: string; id: number }[],
+  secrets: bigint[],
+  start: number
+): Promise<Search> {
+  const end = start + SCAN_LIMIT;
+  const results = await mapLimited(all.slice(start, end), async ({ contract, id }) => {
+    const payout = await getPayout(contract, id);
+    if (now() >= payout.deadline) return [];
+    const input = await payoutInput(contract, id);
     const [codes, claimed] = await Promise.all([
-      getCodes(contractId, id),
-      isClaimed(contractId, id, nullifier)
+      getCodes(contract, id),
+      Promise.all(secrets.map((secret) => isClaimed(contract, id, nullifierFor(secret, input))))
     ]);
-    if (!codes.includes(code) || claimed) return undefined;
+    const secret = secrets.find((it, i) => !claimed[i] && codes.includes(payCode(it)));
+    if (secret === undefined) return [];
     const genuine = currencyOf(payout.token) && merkleRoot(codes) === payout.root;
-    return genuine ? payout : undefined;
+    return genuine ? [{ contract, payout, secret }] : [];
   });
-  return found.filter((payout) => payout !== undefined);
+  return {
+    found: results.flat(),
+    older: end < all.length ? () => searchFrom(all, secrets, end) : undefined
+  };
 }

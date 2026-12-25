@@ -1,16 +1,25 @@
 <script lang="ts">
   import Crowd from "../components/Crowd.svelte";
+  import PendingPayment from "../components/PendingPayment.svelte";
   import Problem from "../components/Problem.svelte";
   import SentPayouts from "../components/SentPayouts.svelte";
   import Tint from "../components/Tint.svelte";
   import { CURRENCIES, XLM } from "../lib/assets.ts";
-  import { ChainError, createPayout, getBalance, topUp } from "../lib/chain.ts";
+  import { ChainError, createPayout, getBalance, now, topUp, UncertainError } from "../lib/chain.ts";
   import { CONTRACT_ID } from "../lib/deployment.ts";
-  import { formatPayCode, merkleRoot, newSecret, payCode } from "../lib/field.ts";
+  import { formatPayCode, newSecret, payCode } from "../lib/field.ts";
   import { formatAmount, formatTime, message, parseAmount } from "../lib/format.ts";
   import { readPayList } from "../lib/pay-list.ts";
+  import { payoutPath } from "../lib/route.ts";
   import { connectFreighter, keypairSigner, type Signer } from "../lib/signer.ts";
-  import { loadOrCreateSecret, rememberSent, testAccount } from "../lib/store.ts";
+  import {
+    clearPending,
+    loadOrCreateSecret,
+    pendingPayment,
+    rememberSent,
+    savePending,
+    testAccount
+  } from "../lib/store.ts";
 
   const HOUR = 3600;
   const DEADLINES = [
@@ -30,6 +39,9 @@
   let wallet = $state.raw<Signer>();
   let working = $state("");
   let problem = $state("");
+  /** An earlier payment whose result isn't known yet. */
+  let unsettled = $state(pendingPayment() !== undefined);
+  let pendingShown = $state(0);
 
   const currency = $derived(CURRENCIES.find((item) => item.code === currencyCode) ?? XLM);
   const list = $derived(readPayList(listText));
@@ -40,7 +52,7 @@
     list.codes.length >= 2 && !list.problems.length && amount !== undefined && !noteTooLong
   );
 
-  const closes = $derived(formatTime(Date.now() / 1000 + duration));
+  const closes = $derived(formatTime(now() + duration));
 
   /** This browser's own code plus four nobody can claim, to try it out alone. */
   function useExample() {
@@ -80,24 +92,42 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!ready || amount === undefined || total === undefined) return;
+    if (!ready || amount === undefined || total === undefined || working) return;
+    if (pendingPayment()) {
+      // Sent from another tab.
+      unsettled = true;
+      pendingShown++;
+      return;
+    }
+    const summary = `${formatAmount(total)} ${currency.code} for ${list.codes.length} people`;
     problem = "";
     working = "Checking the account…";
     try {
       const sender = await readySender(total);
       working = wallet ? "Approve it in Freighter…" : "Locking the money…";
-      const { id } = await createPayout(sender, CONTRACT_ID, {
-        currency,
-        amount,
-        codes: list.codes,
-        root: merkleRoot(list.codes),
-        deadline: Math.floor(Date.now() / 1000) + duration,
-        note: note.trim()
-      });
-      rememberSent(CONTRACT_ID, id);
-      location.hash = `#/payout/${id}`;
+      const { id } = await createPayout(
+        sender,
+        CONTRACT_ID,
+        {
+          currency,
+          amount,
+          codes: list.codes,
+          deadline: Math.floor(now()) + duration,
+          note: note.trim()
+        },
+        ({ hash, expires }) => savePending({ contract: CONTRACT_ID, hash, expires, summary })
+      );
+      rememberSent({ contract: CONTRACT_ID, id });
+      clearPending();
+      location.hash = payoutPath(CONTRACT_ID, id);
     } catch (error) {
-      problem = message(error);
+      if (error instanceof UncertainError) {
+        unsettled = true;
+        pendingShown++;
+      } else {
+        clearPending();
+        problem = message(error);
+      }
     } finally {
       working = "";
     }
@@ -106,6 +136,8 @@
 
 <h1>Pay people</h1>
 
+{#key pendingShown}<PendingPayment onsettled={() => (unsettled = false)} />{/key}
+
 <form class="mt-8 grid items-start gap-x-16 gap-y-10 sm:mt-12 lg:grid-cols-[1fr_24rem]" onsubmit={submit}>
   <div class="space-y-9">
     <div>
@@ -113,7 +145,7 @@
         <label class="font-semibold" for="codes">Pay codes, one per line</label>
         <button type="button" class="text-link min-h-11" onclick={useExample}>Try it with an example list</button>
       </div>
-      <textarea id="codes" class="field font-mono text-[0.8125rem] leading-7" rows="8" bind:value={listText} spellcheck="false" placeholder="Paste the codes people sent you. Each one starts with qp1."></textarea>
+      <textarea id="codes" class="field font-mono text-[0.8125rem] leading-7" rows="8" bind:value={listText} spellcheck="false" placeholder="Paste the codes people sent you. Each one starts with qp1. Names next to them are fine, and stay on this device."></textarea>
       {#if list.problems.length}
         <ul class="text-bad mt-3 space-y-1 font-medium" role="alert">
           {#each list.problems.slice(0, 5) as item (item)}<li>{item}</li>{/each}
@@ -194,7 +226,7 @@
         </div>
       </dl>
 
-      <button class="button mt-3 w-full" disabled={!ready || !!working}>{working || "Lock the money"}</button>
+      <button class="button mt-3 w-full" disabled={!ready || !!working || unsettled}>{working || "Lock the money"}</button>
       <Problem text={problem} />
     </div>
   </aside>

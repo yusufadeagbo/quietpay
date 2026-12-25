@@ -7,6 +7,8 @@
 //! get paid, someone proves in zero knowledge that they own one of the codes and
 //! names the wallet to pay. The contract has no admin and can't be upgraded.
 
+mod tree;
+
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype,
     crypto::bn254::{Bn254Fr, Bn254G1Affine, Bn254G2Affine},
@@ -25,6 +27,11 @@ pub const MAX_NOTE: u32 = 80;
 const MAX_DURATION: u64 = 90 * 24 * 60 * 60;
 /// Ledgers close every 5 seconds or so. Counting 4 keeps data a little longer.
 const SECONDS_PER_LEDGER: u64 = 4;
+/// The size of the BN254 scalar field.
+const FIELD_SIZE: [u8; 32] = [
+    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+];
 /// root, nullifier, payout and recipient, plus the constant term.
 const VK_IC_LEN: u32 = 5;
 
@@ -45,6 +52,8 @@ pub enum Error {
     NothingToRefund = 109,
     CodesNotSorted = 110,
     NoteTooLong = 111,
+    InvalidCode = 112,
+    BadRecipient = 113,
 }
 
 /// Groth16 verifying key, fixed when the contract is deployed.
@@ -128,16 +137,14 @@ impl Quietpay {
 
     /// Locks `amount` for each of `codes` and returns the payout's id.
     ///
-    /// `root` is not recomputed here, because that would cost too much. The app
-    /// rebuilds it from `codes` before anyone claims. A wrong root only means
-    /// nobody can claim, and the sender gets the money back at the deadline.
+    /// The contract builds the Merkle root itself, so a payout that exists can
+    /// always be claimed by everyone on its list.
     pub fn create(
         env: Env,
         sender: Address,
         token: Address,
         amount: i128,
         codes: Vec<BytesN<32>>,
-        root: BytesN<32>,
         deadline: u64,
         note: String,
     ) -> Result<u32, Error> {
@@ -165,6 +172,14 @@ impl Quietpay {
                 return Err(Error::CodesNotSorted);
             }
         }
+        // Sorted, so the ends are enough. Zero marks an empty place in the tree,
+        // and anything from the field size up is another code written differently.
+        if codes.first_unchecked() == BytesN::from_array(&env, &[0; 32])
+            || codes.last_unchecked() >= BytesN::from_array(&env, &FIELD_SIZE)
+        {
+            return Err(Error::InvalidCode);
+        }
+        let root = tree::root(&env, &codes);
 
         let id = Self::latest(env.clone()) + 1;
         env.storage().instance().set(&DataKey::LatestId, &id);
@@ -204,6 +219,10 @@ impl Quietpay {
         let mut payout = load(&env, id)?;
         if env.ledger().timestamp() >= payout.deadline {
             return Err(Error::PayoutClosed);
+        }
+        // The money would come straight back and be stuck here.
+        if recipient == env.current_contract_address() {
+            return Err(Error::BadRecipient);
         }
 
         // Store and compare the reduced value. Otherwise `nullifier + r` would

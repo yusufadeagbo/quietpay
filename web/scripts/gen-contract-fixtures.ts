@@ -5,12 +5,13 @@ import { fileURLToPath } from "node:url";
 
 import { StrKey } from "@stellar/stellar-sdk";
 
-import { FIELD, fromBytes, merkleRoot, payCode, sortCodes, toBytes32 } from "../src/lib/field.ts";
+import { FIELD, fromBytes, MAX_PEOPLE, merkleRoot, payCode, sortCodes, toBytes32 } from "../src/lib/field.ts";
 import { proveClaim } from "../src/lib/prove.ts";
 import { encodeVerifyingKey } from "../src/lib/verifying-key.ts";
 
 const path = (file: string) => fileURLToPath(new URL(`../../${file}`, import.meta.url));
-const files = { wasm: path("circuits/setup/claim.wasm"), zkey: path("circuits/setup/claim.zkey") };
+const circuit = (name: string) => new Uint8Array(readFileSync(path(`circuits/setup/${name}`)));
+const files = { wasm: circuit("claim.wasm"), zkey: circuit("claim.zkey") };
 const BASE_FIELD =
   21888242871839275222246405745257275088696311157297823662689037894645226208583n;
 
@@ -48,8 +49,14 @@ const out = [
   rust("DELTA", vk.delta),
   `pub const IC: [[u8; 64]; ${vk.ic.length}] = [${vk.ic.map(list).join(", ")}];`,
   rust("ROOT", toBytes32(root)),
-  `pub const CODES: [[u8; 32]; ${codes.length}] = [${codes.map((c) => list(toBytes32(c))).join(", ")}];`
+  `pub const CODES: [[u8; 32]; ${codes.length}] = [${codes.map((c) => list(toBytes32(c))).join(", ")}];`,
+  "// Roots of the lists 1, 2, 3... with this many people."
 ];
+const roots = [2, 3, 5, 128, 129, MAX_PEOPLE].map((count) => {
+  const numbers = Array.from({ length: count }, (_, i) => BigInt(i + 1));
+  return `(${count}, ${list(toBytes32(merkleRoot(numbers)))})`;
+});
+out.push(`pub const ROOTS: [(u32, [u8; 32]); ${roots.length}] = [${roots.join(", ")}];`);
 
 const claims = [
   { name: "FIRST", secret: 11n, wallet: "WALLET_1" },
