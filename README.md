@@ -12,11 +12,13 @@ It's for people who pay groups: teams paying contractors, grant programmes and h
 2. **The payer locks the money.** They paste the codes and choose one amount for everyone. The contract holds the total.
 3. **Each person claims to any wallet.** Their browser makes a zero-knowledge proof that says "I own one of these codes, pay this wallet" without saying which code.
 
-What isn't claimed by the deadline goes back to the payer.
+What isn't claimed by the deadline goes back to the payer. Payouts can be in XLM or USDC, for up to 256 people.
+
+**[Try it on Testnet](https://yusufadeagbo.github.io/quietpay/)**, or run it yourself.
 
 ## How to run
 
-You need [Node.js](https://nodejs.org) 22.12 or later. There is nothing to configure and no wallet to install.
+You need [Node.js](https://nodejs.org) 22.12 or later. There is nothing to configure, and you don't need a wallet.
 
 ```bash
 cd web
@@ -31,18 +33,24 @@ Open the address it prints, then:
 3. Choose **Make me a new wallet**, then **Claim**.
 4. Follow the link to see the payment. It shows the wallet, but not which code was used.
 
+To try it as two people, open **Get paid** in a private window, copy the code and add it to a list in your main window. The payout then appears under **Waiting for you** in the private window. You can also pay in test USDC, or from the [Freighter](https://www.freighter.app) wallet set to Test Net.
+
 ## On Testnet
 
-Contract: [`CCVZ5QQDASBM6OLJLK6Y33ZF77TI5Y7A4HKZSF3LNV5NT6XQR3WDD3A3`](https://stellar.expert/explorer/testnet/contract/CCVZ5QQDASBM6OLJLK6Y33ZF77TI5Y7A4HKZSF3LNV5NT6XQR3WDD3A3)
+Contract: [`CBPOCSU37USYJGYFK55OI7YMQCTU6XLYUXAUERO5JXC4OBR6BACPQ4VI`](https://stellar.expert/explorer/testnet/contract/CBPOCSU37USYJGYFK55OI7YMQCTU6XLYUXAUERO5JXC4OBR6BACPQ4VI)
 
 | Step | Transaction |
 |---|---|
-| Lock 75 XLM for three people | [`c54f2956…`](https://stellar.expert/explorer/testnet/tx/c54f295692a683e7cbe8543242b4d3e956b86b7d014e22b767987337e4cc458c) |
-| First claim, fee paid by an unrelated account | [`72db42cb…`](https://stellar.expert/explorer/testnet/tx/72db42cb3ee731f1ef0b83490a9b2585bfb6cf13ee4ff589fad52a9f8a8a18ac) |
-| Second claim | [`f740e84c…`](https://stellar.expert/explorer/testnet/tx/f740e84c9ac4dfd1d1e2d0c7c51a6df640ce221e3230ff5033de986698916713) |
-| Unclaimed 25 XLM refunded after the deadline | [`a0940314…`](https://stellar.expert/explorer/testnet/tx/a0940314e0b2a6a1c32398c7770476516f73aea1148076544a4fde5919d471f6) |
+| Lock 75 XLM for three people | [`125bcce3…`](https://stellar.expert/explorer/testnet/tx/125bcce35474d71ea8d20b1ebd42653afe0d48449250f68ddc756e27e92031a1) |
+| First claim, fee paid by an unrelated account | [`964ca90b…`](https://stellar.expert/explorer/testnet/tx/964ca90b0599a90171f93c10c48a807a6503bf412be1067a0bae43043fcf5ba5) |
+| Second claim | [`ffbe4ef8…`](https://stellar.expert/explorer/testnet/tx/ffbe4ef8fe878795d6411a96415a22d6b0821c81a6efb84a8db9f947461d5da3) |
+| Unclaimed 25 XLM refunded after the deadline | [`a9873fbd…`](https://stellar.expert/explorer/testnet/tx/a9873fbdb2a92799ad08bb155effccdea6b7cc63e0af3494f1d8125a55ca3bd1) |
+| Lock 15 USDC for three people | [`904574bb…`](https://stellar.expert/explorer/testnet/tx/904574bbf6d2b8326a6590ec25af0136b759df8c64308df7d733745f518d2ae1) |
+| Claim in USDC | [`d47a5003…`](https://stellar.expert/explorer/testnet/tx/d47a500328d11d93e7743ad7aeb9523df223e990073f36805b6a252b2de40488) |
+| Lock money for 256 people | [`2a9c9773…`](https://stellar.expert/explorer/testnet/tx/2a9c97730efd76ab39bb3a740560437e2806e7673607c01e38ae2b32282e6b14) |
+| Claim from that list | [`fd159e11…`](https://stellar.expert/explorer/testnet/tx/fd159e11b6683927a2f6a8d2dae5c9149f6ccb89ca61a8f388f6b22382126650) |
 
-Repeat all of it, including the attempts to cheat, with `npm run test:live` in `web/`. It takes about five minutes, because it waits for a deadline to pass.
+Repeat all of it, including the attempts to cheat, with `npm run test:live` in `web/`. It takes about six minutes, because it waits for a deadline to pass.
 
 ## What it protects against
 
@@ -52,6 +60,7 @@ Repeat all of it, including the attempts to cheat, with `npm run test:live` in `
 | Claiming twice, to the same or another wallet | Rejected. Each code gives one fixed marker per payout |
 | Altering a used proof so it looks new | Rejected. The contract remembers the marker, not the proof |
 | Using a proof in another payout or contract | Rejected. The proof covers both |
+| A payout in a worthless token, made to look real | The app hides it, and only claims XLM and Circle's USDC |
 | The payer taking the money back early | Not possible before the deadline |
 | Someone changing the contract | Not possible. It has no admin and can't be upgraded |
 
@@ -65,10 +74,10 @@ Repeat all of it, including the attempts to cheat, with `npm run test:live` in `
 ## Not finished
 
 - **Testnet only, and not audited.** One person made the proving key, so that person could fake proofs. Real money needs a [setup ceremony](https://docs.circom.io/getting-started/proving-circuits/) with several independent people.
-- **The app pays from a Testnet account it creates.** It doesn't connect to wallets like Freighter yet.
+- **Freighter is only tested with a stand-in.** The browser tests answer the same messages as the extension and sign real transactions, but nobody has recorded a run with the extension itself. Other wallets aren't supported.
 - **Claim fees are free only on Testnet**, where the app creates a throwaway account to pay them. On Mainnet, someone would have to run a small service that submits claims. The contract already allows that, because anyone can submit a claim without being able to change it.
-- **The app only shows XLM.** The contract accepts any Stellar asset.
-- **Up to 256 people per payout.**
+- **Losing your key means losing unclaimed money.** The app offers a backup key, but there is no recovery without it.
+- **"Waiting for you" looks at the 40 newest payouts.** Older ones need their link.
 
 ## How it's built
 
@@ -96,7 +105,7 @@ cd web
 npm run check                                    # types
 npm test                                         # hashing, pay codes, input checks
 npx playwright install chromium                  # once
-npm run test:e2e                                 # the whole flow in a browser, on Testnet
+npm run test:e2e                                 # two people, USDC and Freighter, in a browser
 npm run test:live                                # the attacks above, on Testnet
 ```
 

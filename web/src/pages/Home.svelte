@@ -39,5 +39,6 @@
 <ul class="text-soft mt-4 list-disc space-y-2 pl-5">
   <li>The payer, the amount, the pay codes and the wallets that were paid. Only the match between codes and wallets is hidden.</li>
   <li>Small lists hide less. With two people, anyone has a one in two chance of guessing right.</li>
+  <li>A dishonest payer could fill the rest of a list with their own codes to single you out. Claim from payers you trust, or when you know others on the list.</li>
   <li>Claiming to a wallet people already know is yours gives you away. Use a new one.</li>
 </ul>

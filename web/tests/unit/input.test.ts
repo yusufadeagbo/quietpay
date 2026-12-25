@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { explain } from "../../src/lib/chain.ts";
 import { formatPayCode, payCode } from "../../src/lib/field.ts";
-import { formatXlm, parseXlm } from "../../src/lib/format.ts";
+import { formatAmount, parseAmount } from "../../src/lib/format.ts";
+import { mapLimited } from "../../src/lib/inbox.ts";
 import { readPayList } from "../../src/lib/pay-list.ts";
+import { WalletError } from "../../src/lib/signer.ts";
 import { formatSecret, parseSecret } from "../../src/lib/store.ts";
 
 const code = (secret: bigint) => formatPayCode(payCode(secret));
@@ -25,20 +27,20 @@ describe("pay list", () => {
 
 describe("amounts", () => {
   it("reads them exactly", () => {
-    expect(parseXlm("25")).toBe(250_000_000n);
-    expect(parseXlm(" 0.0000001 ")).toBe(1n);
-    expect(parseXlm("1.5")).toBe(15_000_000n);
+    expect(parseAmount("25")).toBe(250_000_000n);
+    expect(parseAmount(" 0.0000001 ")).toBe(1n);
+    expect(parseAmount("1.5")).toBe(15_000_000n);
   });
 
   it("rejects anything unclear", () => {
     for (const text of ["", "0", "-1", "1e5", "1,000", "0.00000001", "abc"]) {
-      expect(parseXlm(text)).toBeUndefined();
+      expect(parseAmount(text)).toBeUndefined();
     }
   });
 
   it("shows them without trailing zeros", () => {
-    expect(formatXlm(12_345_000_000n)).toBe("1,234.5");
-    expect(formatXlm(10_000_000n)).toBe("1");
+    expect(formatAmount(12_345_000_000n)).toBe("1,234.5");
+    expect(formatAmount(10_000_000n)).toBe("1");
   });
 });
 
@@ -48,8 +50,32 @@ it("round-trips a backup key and rejects others", () => {
   expect(() => parseSecret(formatSecret(0n))).toThrow(/Not a backup key/);
 });
 
-it("explains contract errors", () => {
-  const error = explain(new Error("HostError: Error(Contract, #5)"));
-  expect(error.code).toBe(5);
-  expect(error.message).toMatch(/already used/);
+describe("errors", () => {
+  const failure = (code: number) => explain(new Error(`HostError: Error(Contract, #${code})`));
+
+  it("explains ours", () => {
+    expect(failure(105)).toMatchObject({ code: 105, message: expect.stringMatching(/already used/) });
+  });
+
+  it("doesn't confuse the token's errors with ours", () => {
+    expect(failure(10).message).toMatch(/enough money/);
+    expect(failure(13).message).toMatch(/set up to hold/);
+  });
+
+  it("keeps a wallet's own message", () => {
+    expect(explain(new WalletError("Not approved.")).message).toBe("Not approved.");
+  });
+});
+
+it("runs a limited number of tasks at once, in order", async () => {
+  let running = 0;
+  let most = 0;
+  const result = await mapLimited([...Array(20).keys()], async (n) => {
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    running--;
+    return n * 2;
+  });
+  expect(result).toEqual([...Array(20).keys()].map((n) => n * 2));
+  expect(most).toBeLessThanOrEqual(6);
 });

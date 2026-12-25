@@ -5,6 +5,7 @@ import { FIELD, newSecret } from "./field.ts";
 
 const SECRET_KEY = "quietpay.secret";
 const SENDER_KEY = "quietpay.testnet-sender";
+const SENT_KEY = "quietpay.sent";
 
 const SECRET_FORMAT = /^qps1[0-9a-f]{64}$/;
 
@@ -38,11 +39,26 @@ export function loadOrCreateSecret(): bigint {
   return secret;
 }
 
-/** The Testnet account this browser pays from. It only ever holds test money. */
-export async function senderAccount(): Promise<Keypair> {
+/** The Testnet account this browser can pay from. It only ever holds test money. */
+export async function testAccount(): Promise<Keypair> {
   const saved = localStorage.getItem(SENDER_KEY);
   if (saved) return Keypair.fromSecret(saved);
   const keypair = await newFundedAccount();
   localStorage.setItem(SENDER_KEY, keypair.secret());
   return keypair;
+}
+
+/** Payouts made in this browser, newest first. Only for this contract. */
+export function sentPayouts(contractId: string): number[] {
+  try {
+    const all = JSON.parse(localStorage.getItem(SENT_KEY) ?? "{}") as Record<string, number[]>;
+    return all[contractId] ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberSent(contractId: string, id: number): void {
+  const ids = [id, ...sentPayouts(contractId)].slice(0, 20);
+  localStorage.setItem(SENT_KEY, JSON.stringify({ [contractId]: ids }));
 }
